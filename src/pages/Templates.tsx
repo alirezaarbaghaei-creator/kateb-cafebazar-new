@@ -13,6 +13,7 @@ import {
   User,
   UserX,
   Check,
+  Users,
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { useAppStore } from '@/store/appStore';
@@ -21,6 +22,7 @@ import { useAuthStore } from '@/store/authStore';
 import { usePlanStore } from '@/store/planStore';
 import { useProfileStore } from '@/store/profileStore';
 import { categoryLabels, categoryColors } from '@/data/templates';
+import { renderTemplatePreviewHtml } from '@/lib/richtext';
 import type { SavedTemplate, LetterType, LetterCategory, Profile } from '@/types';
 
 export function Templates() {
@@ -51,6 +53,8 @@ export function Templates() {
   const [activeCategory, setActiveCategory] = useState<LetterCategory | 'all'>('all');
   const [profileChoiceTemplate, setProfileChoiceTemplate] = useState<SavedTemplate | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
+  const [hoveredStar, setHoveredStar] = useState<{ id: string; star: number } | null>(null);
+  const [ratedId, setRatedId] = useState<string | null>(null);
 
   const profiles = useProfileStore((s) => s.profiles);
   const defaultProfile = profiles.find((p) => p.isDefault) ?? profiles[0];
@@ -120,7 +124,11 @@ export function Templates() {
   };
 
   const handleRate = async (id: string, rating: number) => {
-    await rateTemplate(id, rating);
+    const ok = await rateTemplate(id, rating);
+    if (ok) {
+      setRatedId(id);
+      setTimeout(() => setRatedId((cur) => (cur === id ? null : cur)), 2000);
+    }
   };
 
   return (
@@ -281,12 +289,9 @@ export function Templates() {
                         {categoryLabels[template.letterType.category]}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-400 mt-0.5 truncate">
-                      {template.rawRequest}
-                    </p>
 
-                    {/* Creator + date */}
-                    <div className="flex items-center gap-3 mt-1.5 text-[10px] text-slate-400">
+                    {/* Creator + date + usage count */}
+                    <div className="flex items-center gap-3 mt-1.5 text-[10px] text-slate-400 flex-wrap">
                       {template.creatorName && (
                         <span>توسط {template.creatorName}</span>
                       )}
@@ -294,35 +299,53 @@ export function Templates() {
                         <Clock className="h-3 w-3" />
                         {new Date(template.createdAt).toLocaleDateString('fa-IR')}
                       </span>
+                      <span className="flex items-center gap-1 rounded-md bg-sky-50 px-1.5 py-0.5 font-medium text-sky-700">
+                        <Users className="h-3 w-3" />
+                        {(template.usageCount ?? 0).toLocaleString('fa-IR')} استفاده
+                      </span>
                     </div>
 
                     {/* Rating */}
-                    <div className="flex items-center gap-2 mt-2">
-                      <div className="flex items-center gap-0.5">
-                        {[1, 2, 3, 4, 5].map((star) => (
-                          <button
-                            key={star}
-                            onClick={() => handleRate(template.id, star)}
-                            className="transition-transform hover:scale-110"
-                          >
-                            <Star
-                              className={`h-4 w-4 ${
-                                star <= (template.myRating ?? 0)
-                                  ? 'fill-amber-400 text-amber-400'
-                                  : star <= Math.round(template.rating)
-                                    ? 'fill-amber-200 text-amber-300'
-                                    : 'text-slate-200'
-                              }`}
-                            />
-                          </button>
-                        ))}
+                    <div className="flex items-center gap-2 mt-2 flex-wrap">
+                      <div
+                        className="flex items-center gap-0.5"
+                        onMouseLeave={() => setHoveredStar(null)}
+                      >
+                        {[1, 2, 3, 4, 5].map((star) => {
+                          const hoverVal = hoveredStar?.id === template.id ? hoveredStar.star : 0;
+                          const activeVal = hoverVal || (template.myRating ?? 0);
+                          return (
+                            <button
+                              key={star}
+                              type="button"
+                              onMouseEnter={() => setHoveredStar({ id: template.id, star })}
+                              onClick={() => handleRate(template.id, star)}
+                              aria-label={`امتیاز ${star} از ۵`}
+                              className="p-0.5 transition-transform hover:scale-125 active:scale-95"
+                            >
+                              <Star
+                                className={`h-4 w-4 transition-colors ${
+                                  star <= activeVal
+                                    ? 'fill-amber-400 text-amber-400'
+                                    : star <= Math.round(template.rating)
+                                      ? 'fill-amber-200 text-amber-300'
+                                      : 'text-slate-200'
+                                }`}
+                              />
+                            </button>
+                          );
+                        })}
                       </div>
-                      <span className="text-[10px] text-slate-400">
+                      <span className="text-[11px] text-slate-500 font-medium">
                         {template.ratingCount > 0
-                          ? `${template.rating.toFixed(1)} (${template.ratingCount.toLocaleString('fa-IR')} رای)`
+                          ? `${template.rating.toLocaleString('fa-IR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} (${template.ratingCount.toLocaleString('fa-IR')} رأی)`
                           : 'بدون امتیاز'}
                       </span>
-                      {template.myRating ? (
+                      {ratedId === template.id ? (
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600">
+                          ثبت شد ✓
+                        </span>
+                      ) : template.myRating ? (
                         <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-50 text-amber-600">
                           امتیاز شما: {template.myRating.toLocaleString('fa-IR')}
                         </span>
@@ -411,20 +434,18 @@ export function Templates() {
                   <X className="h-5 w-5" />
                 </button>
               </div>
-              <p className="text-sm font-bold text-slate-800 mb-1">{previewTemplate.title}</p>
-              <p className="text-xs text-slate-400 mb-3">{previewTemplate.rawRequest}</p>
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 mb-4">
-                <p className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
-                  {(previewTemplate.sampleContent || 'پیش‌نمایشی موجود نیست')
-                    .split(/(\{\{[^}]+\}\})/g)
-                    .map((part, i) =>
-                      part.startsWith('{{') && part.endsWith('}}') ? (
-                        <span key={i} className="inline-block rounded-md bg-sky-100 text-sky-700 px-1.5 py-0.5 text-[11px] font-semibold mx-0.5 align-middle border border-sky-200">{part}</span>
-                      ) : (
-                        part
-                      ),
-                    )}
-                </p>
+              <p className="text-sm font-bold text-slate-800 mb-2">{previewTemplate.title}</p>
+              <p className="text-[11px] text-sky-700 bg-sky-50 border border-sky-100 rounded-xl px-3 py-2 mb-3">
+                اطلاعات شخصی کاربران نمایش داده نمی‌شود؛ بخش‌های آبی‌رنگ جایگاه دقیق فیلدهایی است که هنگام استفاده تکمیل می‌کنید.
+              </p>
+              <div className="paper rounded-2xl border border-slate-200/80 p-4 sm:p-6 mb-4 overflow-x-auto">
+                <div
+                  className="kateb-letter-body text-xs sm:text-sm text-slate-800 leading-loose font-sans"
+                  dir="rtl"
+                  dangerouslySetInnerHTML={{
+                    __html: renderTemplatePreviewHtml(previewTemplate.sampleContent || ''),
+                  }}
+                />
               </div>
               <button
                 onClick={() => { handleUseTemplate(previewTemplate); setPreviewTemplate(null); }}

@@ -1,34 +1,20 @@
 /**
- * Single owner of the SmsAutofill (notification-listener) plugin proxy.
+ * Single owner of the SmsAutofill (Google SMS User Consent) plugin proxy.
  *
- * WHY THIS MODULE EXISTS — the same Capacitor footgun documented in
- * bazaarPlugin.ts and downloadsPlugin.ts. `registerPlugin()` returns a Proxy
- * whose every property access is routed to the native bridge, so `plugin.then`
- * is itself a function and the proxy LOOKS LIKE A THENABLE. If the raw proxy
- * ever travels through promise resolution, the JS engine calls
- * `proxy.then(...)`, Capacitor forwards that to native, there is no `then`
- * method, and the call dies with "SmsAutofill.then() is not implemented on
- * android".
+ * Uses Google Play Services SMS User Consent API on Android:
+ * - Zero SMS permissions and zero NotificationListenerService settings toggle.
+ * - Works with any Iranian SMS pattern provider without needing an app hash.
  *
- * So the raw proxy NEVER leaves this file. It is wrapped once in a plain object
- * exposing only this plugin's own methods; a plain object has no `then`, so it
- * is not a thenable and cannot be unwrapped by the promise machinery.
+ * The raw Capacitor Proxy NEVER leaves this file so it cannot be treated as a
+ * thenable by JS promise resolution.
  */
 
 import { isNativeApp } from '@/lib/capacitor';
 
-/**
- * Methods the JS layer is allowed to call on the native plugin.
- *
- * requestPermission is gone with the SMS_RECEIVED implementation: notification
- * access is a Settings toggle, not a runtime permission, so there is nothing to
- * ask for in a dialog. isEnabled() and openSettings() replaced it.
- */
 const WRAPPED_METHODS = [
   'start',
   'stop',
   'isEnabled',
-  'openSettings',
   'addListener',
   'removeAllListeners',
 ] as const;

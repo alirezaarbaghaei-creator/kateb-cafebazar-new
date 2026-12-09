@@ -16,6 +16,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Pencil,
+  Trash2,
 } from 'lucide-react';
 import { useAppStore } from '@/store/appStore';
 import { useProfileStore } from '@/store/profileStore';
@@ -36,6 +37,9 @@ import { JalaliDatePicker } from '@/components/JalaliDatePicker';
 import { normalizeUserInput, hasTextValue } from '@/utils/normalizeInput';
 import { getFieldOptions } from '@/data/dataSources';
 import { categoryLabels } from '@/data/templates';
+import { useVoiceInput } from '@/hooks/useVoiceInput';
+import { VoiceMicButton, VoiceRecordingBanner } from '@/components/VoiceRecorderBar';
+import { convertVoiceInputForField, isNumericOrCodeField } from '@/utils/voiceFieldParser';
 import type { GeneratedLetter, LetterField } from '@/types';
 
 export function ChatFlow() {
@@ -81,6 +85,7 @@ export function ChatFlow() {
 
   const addTemplate = useTemplateStore((s) => s.addTemplate);
   const updateRating = useTemplateStore((s) => s.updateRating);
+  const recordTemplateUse = useTemplateStore((s) => s.recordTemplateUse);
   const sourceTemplateId = useAppStore((s) => s.sourceTemplateId);
   const setSourceTemplateId = useAppStore((s) => s.setSourceTemplateId);
   const savedTemplateId = useAppStore((s) => s.savedTemplateId);
@@ -120,6 +125,54 @@ export function ChatFlow() {
   const [templateRating, setTemplateRating] = useState(0);
   const [ratingSubmitted, setRatingSubmitted] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const voiceBaseInputRef = useRef('');
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const currentFieldRef = useRef<LetterField | undefined>(undefined);
+  const currentOptionsRef = useRef<string[]>([]);
+
+  const applySpokenValue = useCallback((spoken: string, isFinal: boolean) => {
+    const field = currentFieldRef.current;
+    if (!field) {
+      const base = voiceBaseInputRef.current;
+      setInput(base ? `${base} ${spoken}`.trim() : spoken);
+      return;
+    }
+
+    if (field.type === 'date' || field.type === 'select' || isNumericOrCodeField(field)) {
+      const result = convertVoiceInputForField(field, spoken, currentOptionsRef.current);
+      setInput(result.value);
+      if (result.converted && result.note) {
+        setVoiceNote(result.note);
+        setError('');
+      } else if (isFinal) {
+        setVoiceNote(null);
+      }
+      return;
+    }
+
+    const base = voiceBaseInputRef.current;
+    setInput(base ? `${base} ${spoken}`.trim() : spoken);
+  }, []);
+
+  const voice = useVoiceInput({
+    lang: 'fa-IR',
+    onInterim: (spoken) => applySpokenValue(spoken, false),
+    onFinish: (spoken) => applySpokenValue(spoken, true),
+  });
+
+  const handleToggleVoice = () => {
+    if (voice.isListening) {
+      voice.stop();
+    } else {
+      setVoiceNote(null);
+      const field = currentFieldRef.current;
+      voiceBaseInputRef.current =
+        field && (field.type === 'date' || field.type === 'select' || isNumericOrCodeField(field))
+          ? ''
+          : input.trim();
+      voice.start();
+    }
+  };
 
   const needsProfile = discoveredLetter?.needsProfile ?? useProfileForLetter ?? true;
 
@@ -200,6 +253,16 @@ export function ChatFlow() {
   useEffect(() => { setCachedQualityResult(qualityResult); }, [qualityResult, setCachedQualityResult]);
   useEffect(() => { setCachedProfileSaveFields(profileSaveFields); }, [profileSaveFields, setCachedProfileSaveFields]);
 
+  // Auto-open Jalali calendar for date fields
+  const activeFieldForEffect = orderedFields[step];
+  useEffect(() => {
+    if (phase !== 'chat' || isGenerating || !activeFieldForEffect) {
+      setShowDatePicker(false);
+      return;
+    }
+    setShowDatePicker(activeFieldForEffect.type === 'date');
+  }, [phase, isGenerating, activeFieldForEffect?.id, activeFieldForEffect?.type]);
+
   // Auto-scroll — deferred to next paint so new messages are in the DOM
   useEffect(() => {
     const el = scrollRef.current;
@@ -276,6 +339,10 @@ export function ChatFlow() {
   const currentField = orderedFields[step];
   const isLastStep = step >= orderedFields.length - 1;
   const hasInputValue = currentField?.type === 'select' || hasTextValue(normalizeUserInput(input));
+  currentFieldRef.current = currentField;
+  currentOptionsRef.current = currentField
+    ? getFieldOptions(currentField.dataSource, currentField.options)
+    : [];
 
   const handleSend = (skipped = false) => {
     if (!currentField) return;
@@ -284,8 +351,17 @@ export function ChatFlow() {
     const hasValue = hasTextValue(normalizedInput);
     if (!skipped && !hasValue && currentField.type !== 'select') return;
     setError('');
+    setVoiceNote(null);
 
-    const value = skipped ? '' : normalizedInput.trim();
+    let value = skipped ? '' : normalizedInput.trim();
+
+    // Auto-convert natural Persian expressions (e.g. "۲ خرداد", "فردا", "پنج میلیون", "۰۹۱۲ ۳۴۵ ۶۷۸۹")
+    if (!skipped && hasValue && (currentField.type === 'date' || currentField.type === 'select' || isNumericOrCodeField(currentField))) {
+      const converted = convertVoiceInputForField(currentField, value, currentOptionsRef.current);
+      if (converted.converted) {
+        value = converted.value;
+      }
+    }
 
     if (currentField.required && !hasValue) {
       setError('این فیلد اجباری است.');
@@ -320,8 +396,13 @@ export function ChatFlow() {
     } else {
       addMessage({ role: 'user', text: displayText, fieldId: currentField.id });
     }
+    if (voice.isListening) {
+      voice.cancel();
+    }
+    voiceBaseInputRef.current = '';
     setInput('');
     setCachedChatInput('');
+    setVoiceNote(null);
     setShowDatePicker(false);
 
     const allValues = { ...fieldValues, [currentField.id]: value };
@@ -331,6 +412,10 @@ export function ChatFlow() {
     } else {
       const nextField = orderedFields[step + 1];
       setTimeout(() => {
+        voiceBaseInputRef.current = '';
+        setInput('');
+        setCachedChatInput('');
+        setVoiceNote(null);
         setStep((s) => s + 1);
         const localQ = generateQuestion(nextField, defaultProfile, letterType, allValues);
         addMessage({ role: 'assistant', text: localQ, fieldId: nextField.id });
@@ -433,21 +518,27 @@ export function ChatFlow() {
         });
       }
 
-      // Auto-save template (not approved yet; admin must approve)
+      // If this letter reused an existing approved template, only count its usage —
+      // NEVER submit a duplicate copy to the admin approval queue.
       try {
-        const newId = await addTemplate({
-          letterType,
-          title: letterType.title,
-          rawRequest: discoveredLetter?.rawRequest ?? letterType.title,
-          rating: 0,
-          ratingCount: 0,
-          myRating: 0,
-          creatorName: '',
-          isOwner: true,
-          sampleContent: anonymizeContent(content, letterType, needsProfile ? defaultProfile : null, allValues),
-          sourceTemplateId: sourceTemplateId ?? null,
-        } as any);
-        if (newId) setSavedTemplateId(newId);
+        if (sourceTemplateId) {
+          await recordTemplateUse(sourceTemplateId);
+        } else {
+          const newId = await addTemplate({
+            letterType,
+            title: letterType.title,
+            rawRequest: discoveredLetter?.rawRequest ?? letterType.title,
+            rating: 0,
+            ratingCount: 0,
+            usageCount: 1,
+            myRating: 0,
+            creatorName: '',
+            isOwner: true,
+            sampleContent: anonymizeContent(content, letterType, needsProfile ? defaultProfile : null, allValues),
+            sourceTemplateId: null,
+          } as any);
+          if (newId) setSavedTemplateId(newId);
+        }
       } catch { /* ignore save errors */ }
 
       // Profile save suggestion
@@ -1016,16 +1107,72 @@ export function ChatFlow() {
             </p>
           )}
 
+          {/* Smart voice conversion feedback */}
+          {voiceNote && !voice.isListening && (
+            <div className="mb-2 flex items-center gap-1.5 rounded-xl bg-teal-50 border border-teal-200/70 px-3 py-1.5 text-xs text-teal-700">
+              <Sparkles className="h-3.5 w-3.5 text-teal-600 shrink-0" />
+              <span className="flex-1">{voiceNote}</span>
+              <button
+                type="button"
+                onClick={() => setVoiceNote(null)}
+                className="text-teal-500 hover:text-teal-700"
+                aria-label="بستن"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Voice recording status */}
+          <VoiceRecordingBanner
+            isListening={voice.isListening}
+            duration={voice.duration}
+            transcript={voice.transcript}
+            error={voice.error}
+            confirmLabel="ثبت پاسخ صوتی"
+            confirmIcon="check"
+            onStop={voice.stop}
+            onCancel={() => {
+              voice.cancel();
+              setVoiceNote(null);
+              setInput(voiceBaseInputRef.current);
+            }}
+            onDismissError={voice.clearError}
+          />
+
           {/* Input row */}
           <div className="flex items-end gap-2">
             {currentField.type === 'date' && (
               <button
+                type="button"
                 onClick={() => setShowDatePicker((v) => !v)}
-                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl glass text-indigo-600 shadow-glass hover:scale-105 transition-transform"
+                title={showDatePicker ? 'بستن تقویم' : 'باز کردن تقویم'}
+                aria-label={showDatePicker ? 'بستن تقویم' : 'باز کردن تقویم'}
+                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl transition-all ${
+                  showDatePicker
+                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-500/30'
+                    : 'glass text-indigo-600 shadow-glass hover:scale-105'
+                }`}
               >
                 <Calendar className="h-5 w-5" />
               </button>
             )}
+            <VoiceMicButton
+              isListening={voice.isListening}
+              disabled={isGenerating}
+              onClick={handleToggleVoice}
+              title={
+                voice.isListening
+                  ? 'توقف ضبط صوتی'
+                  : currentField.type === 'date'
+                    ? 'تاریخ را صوتی بگویید (مثلاً «۲ خرداد» یا «فردا»)'
+                    : isNumericOrCodeField(currentField)
+                      ? 'عدد یا شماره را صوتی بگویید'
+                      : currentField.type === 'select'
+                        ? 'گزینه مورد نظر را صوتی بگویید'
+                        : 'پاسخ با پیام صوتی'
+              }
+            />
             {currentField.type === 'text' || currentField.type === 'textarea' || currentField.type === 'number' ? (
               <textarea
                 ref={textareaRef}
@@ -1045,7 +1192,7 @@ export function ChatFlow() {
                 onBlur={() => setIsComposing(false)}
                 placeholder={currentField.placeholder ?? currentField.label}
                 rows={1}
-                className="flex-1 glass rounded-2xl py-3.5 px-4 text-sm text-slate-900 placeholder:text-slate-400 focus-ring shadow-glass resize-none min-h-[3rem] max-h-32 overflow-y-auto"
+                className="flex-1 glass rounded-2xl py-3.5 px-4 text-sm text-right text-slate-900 placeholder:text-slate-400 focus-ring shadow-glass resize-none min-h-[3rem] max-h-32 overflow-y-auto"
                 dir="rtl"
                 style={{ unicodeBidi: 'plaintext' }}
               />
@@ -1066,18 +1213,36 @@ export function ChatFlow() {
                 onBlur={() => setIsComposing(false)}
                 placeholder={
                   currentField.type === 'select'
-                    ? 'یک گزینه انتخاب کنید'
-                    : 'تاریخ شمسی (مثلاً ۱۴۰۵/۰۵/۱۵) یا تقویم را باز کنید'
+                    ? 'یک گزینه انتخاب کنید یا صوتی بگویید'
+                    : 'تاریخ شمسی (مثلاً ۱۴۰۵/۰۵/۱۵) یا «۲ خرداد»'
                 }
                 type="text"
                 disabled={currentField.type === 'select'}
-                className="flex-1 glass rounded-2xl py-3.5 px-4 text-sm text-slate-900 placeholder:text-slate-400 focus-ring shadow-glass disabled:opacity-60"
-                dir={currentField.type === 'date' ? 'ltr' : 'rtl'}
-                style={{ unicodeBidi: 'plaintext' }}
+                className="flex-1 glass rounded-2xl py-3.5 px-4 text-sm text-right text-slate-900 placeholder:text-slate-400 focus-ring shadow-glass disabled:opacity-60"
+                dir="rtl"
               />
             )}
+            {input.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (voice.isListening) voice.cancel();
+                  setInput('');
+                  setVoiceNote(null);
+                  setError('');
+                }}
+                title="حذف کل متن"
+                aria-label="حذف کل متن"
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl glass text-red-500 hover:bg-red-50 hover:text-red-600 transition-colors shadow-glass"
+              >
+                <Trash2 className="h-5 w-5" />
+              </button>
+            )}
             <button
-              onClick={() => handleSend()}
+              onClick={() => {
+                if (voice.isListening) voice.cancel();
+                handleSend();
+              }}
               disabled={!hasInputValue}
               className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-white hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-500/30 disabled:opacity-40"
             >

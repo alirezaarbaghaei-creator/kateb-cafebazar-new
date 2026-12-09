@@ -21,6 +21,7 @@
     "@capacitor/share": "^8.0.1",
     "@supabase/supabase-js": "^2.111.0",
     "@tiptap/extension-highlight": "^3.31.4",
+    "@tiptap/extension-table": "^3.31.4",
     "@tiptap/extension-text-align": "^3.31.4",
     "@tiptap/extension-text-style": "^3.31.4",
     "@tiptap/extensions": "^3.31.4",

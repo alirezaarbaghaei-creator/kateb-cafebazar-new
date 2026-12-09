@@ -1,192 +1,286 @@
 package com.kateb.app.plugins;
 
-import android.content.ComponentName;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.provider.Settings;
+import android.content.IntentFilter;
+import android.os.Build;
+import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.Log;
+
+import androidx.activity.result.ActivityResult;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.content.ContextCompat;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.google.android.gms.auth.api.phone.SmsRetriever;
+import com.google.android.gms.common.api.CommonStatusCodes;
+import com.google.android.gms.common.api.Status;
+
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Exposes OTP autofill to JS by way of OtpNotificationListener.
+ * Zero-permission OTP autofill using Google Play Services SMS User Consent API.
  *
- * WHAT CHANGED, AND WHY
- * ────────────────────
- * This replaces the SMS_RECEIVED BroadcastReceiver version. That version needed
- * the RECEIVE_SMS runtime permission, and its dialog had to be dismissed before
- * the message landed. On device the SMS arrived while the dialog was still open,
- * so the receiver registered too late and the code was discarded — autofill
- * looked broken with no error anywhere. Moving the dialog earlier (v1.6.8) was
- * still only a mitigation: it hid the race instead of removing it, and it left a
- * sensitive permission in the manifest that Cafe Bazaar asks about.
- *
- * The listener approach has no permission to grant and no registration window,
- * so the race is gone rather than narrowed. See OtpNotificationListener for the
- * full rationale.
- *
- * Notification ACCESS is a Settings toggle rather than a runtime permission, so
- * it cannot be requested from a dialog: the user has to be sent to
- * ACTION_NOTIFICATION_LISTENER_SETTINGS and come back. isEnabled() lets JS poll
- * for the result, and openSettings() opens the page.
+ * - Requires NO SMS permissions (no RECEIVE_SMS / READ_SMS).
+ * - Requires NO NotificationListenerService or Settings redirect.
+ * - Works with ANY Iranian SMS operator/pattern template (no 11-char app hash required).
+ * - When an SMS containing a 4-10 digit OTP arrives within 5 minutes of start(),
+ *   Google Play Services displays a native one-tap consent sheet; upon user tap,
+ *   the SMS body is returned to this plugin, the OTP is extracted, and emitted to JS.
  */
 @CapacitorPlugin(name = "SmsAutofill")
 public class OtpAutofillPlugin extends Plugin {
 
     private static final String TAG = "KatebSmsAutofill";
-
-    /** Event name the JS side subscribes to with addListener('code', ...). */
     private static final String EVENT_CODE = "code";
+    private static final String PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
+    private static final String ARABIC_DIGITS = "٠١٢٣٤٥٦٧٨٩";
 
-    private boolean active = false;
+    private static final Pattern CODE_KEYWORD =
+        Pattern.compile("(?i)(?:کد|رمز|پویش|ورود|تایید|تأیید|code|otp|pin|verification)[\\s\\u200c:：]*");
+    private static final Pattern CODE_RUN = Pattern.compile("(?<!\\d)\\d{4,6}(?!\\d)");
+    private static final Pattern SIX_DIGIT_RUN = Pattern.compile("(?<!\\d)\\d{6}(?!\\d)");
 
-    // ── JS API ───────────────────────────────────────────────────────────
+    private boolean listening = false;
+    private BroadcastReceiver smsConsentReceiver;
+    private ActivityResultLauncher<Intent> consentLauncher;
+
+    @Override
+    public void load() {
+        super.load();
+        if (getActivity() != null) {
+            consentLauncher = getActivity().getActivityResultRegistry().register(
+                "kateb_sms_user_consent",
+                new ActivityResultContracts.StartActivityForResult(),
+                this::handleConsentResult
+            );
+        }
+    }
 
     /**
-     * Whether notification access has been granted to this app.
-     *
-     * JS polls this on returning from Settings to know when to arm listening, so
-     * it has to reflect the current system state and not a cached value.
+     * Always enabled — Google SMS User Consent requires no user permission or Settings toggle.
      */
     @PluginMethod
     public void isEnabled(PluginCall call) {
         JSObject ret = new JSObject();
-        ret.put("enabled", isNotificationAccessGranted());
-        call.resolve(ret);
-    }
-
-    /**
-     * Opens the system page where notification access is toggled.
-     *
-     * There is no dialog to request this, so "asking" means handing the user off
-     * to Settings. Falls back to the app's own settings page on the rare device
-     * where the listener-specific screen does not resolve, so the tap never does
-     * nothing.
-     */
-    @PluginMethod
-    public void openSettings(PluginCall call) {
-        try {
-            Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(intent);
-            call.resolve();
-        } catch (Exception e) {
-            Log.w(TAG, "notification listener settings unavailable, falling back", e);
-            try {
-                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                fallback.setData(android.net.Uri.parse("package:" + getContext().getPackageName()));
-                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                getContext().startActivity(fallback);
-                call.resolve();
-            } catch (Exception e2) {
-                call.reject("cannot open notification access settings", e2);
-            }
-        }
-    }
-
-    /**
-     * Arms listening and resolves { listening, enabled }.
-     *
-     * Not an error to call this without notification access — it resolves with
-     * listening=false and the caller simply keeps the field manual. Autofill is
-     * an enhancement; a user who never granted access must still be able to log
-     * in, so nothing here rejects.
-     */
-
-    /**
-     * Arms listening and resolves { listening, enabled }.
-     *
-     * Not an error to call this without notification access — it resolves with
-     * listening=false and the caller simply keeps the field manual. Autofill is
-     * an enhancement; a user who never granted access must still be able to log
-     * in, so nothing here rejects.
-     */
-    @PluginMethod
-    public void start(PluginCall call) {
-        JSObject ret = new JSObject();
-        if (!isNotificationAccessGranted()) {
-            active = false;
-            ret.put("listening", false);
-            ret.put("enabled", false);
-            Log.d(TAG, "start: notification access not granted, staying manual");
-            call.resolve(ret);
-            return;
-        }
-        active = true;
-        OtpNotificationListener.setBridge(this);
-        Log.d(TAG, "receiver registered, waiting for SMS notification");
-        ret.put("listening", true);
         ret.put("enabled", true);
         call.resolve(ret);
     }
 
     /**
-     * Disarms listening. Safe to call twice and safe when never started.
+     * Starts listening for a single incoming OTP SMS via Google SMS User Consent API.
+     */
+    @PluginMethod
+    public void start(PluginCall call) {
+        unregisterReceiverSafe();
+
+        Context context = getContext();
+        if (context == null) {
+            JSObject ret = new JSObject();
+            ret.put("listening", false);
+            ret.put("enabled", false);
+            call.resolve(ret);
+            return;
+        }
+
+        try {
+            registerReceiverSafe(context);
+            SmsRetriever.getClient(context)
+                .startSmsUserConsent(null)
+                .addOnSuccessListener(unused -> {
+                    listening = true;
+                    Log.d(TAG, "Google SMS User Consent armed");
+                    JSObject ret = new JSObject();
+                    ret.put("listening", true);
+                    ret.put("enabled", true);
+                    call.resolve(ret);
+                })
+                .addOnFailureListener(e -> {
+                    Log.w(TAG, "Google SMS User Consent unavailable (falling back to manual entry)", e);
+                    unregisterReceiverSafe();
+                    listening = false;
+                    JSObject ret = new JSObject();
+                    ret.put("listening", false);
+                    ret.put("enabled", false);
+                    call.resolve(ret);
+                });
+        } catch (Exception e) {
+            Log.w(TAG, "startSmsUserConsent threw exception", e);
+            unregisterReceiverSafe();
+            listening = false;
+            JSObject ret = new JSObject();
+            ret.put("listening", false);
+            ret.put("enabled", false);
+            call.resolve(ret);
+        }
+    }
+
+    /**
+     * Stops listening and unregisters the broadcast receiver.
      */
     @PluginMethod
     public void stop(PluginCall call) {
-        active = false;
-        OtpNotificationListener.setBridge(null);
+        listening = false;
+        unregisterReceiverSafe();
         JSObject ret = new JSObject();
         ret.put("listening", false);
         call.resolve(ret);
     }
 
-    /**
-     * Pushes a captured code to JS.
-     *
-     * Called by OtpNotificationListener from the system's binder thread, but
-     * notifyListeners() must run on the plugin's own thread or the event is lost
-     * with no error on the JS side, so this hops to the activity thread first.
-     *
-     * Ignored entirely when !active: the service is bound by the system for as
-     * long as access is granted, so it can fire while the OTP screen is closed
-     * and the WebView would have no listener to receive it.
-     */
-    void emitCode(String code) {
-        if (!active || code == null) return;
+    @Override
+    protected void handleOnDestroy() {
+        listening = false;
+        unregisterReceiverSafe();
+        if (consentLauncher != null) {
+            try {
+                consentLauncher.unregister();
+            } catch (Exception ignored) {}
+            consentLauncher = null;
+        }
+        super.handleOnDestroy();
+    }
+
+    private void registerReceiverSafe(Context context) {
+        smsConsentReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context ctx, Intent intent) {
+                if (intent == null || !SmsRetriever.SMS_RETRIEVED_ACTION.equals(intent.getAction())) {
+                    return;
+                }
+                Bundle extras = intent.getExtras();
+                if (extras == null) return;
+
+                Status status = getParcelableCompat(extras, SmsRetriever.EXTRA_STATUS, Status.class);
+                if (status == null) return;
+
+                int statusCode = status.getStatusCode();
+                if (statusCode == CommonStatusCodes.SUCCESS) {
+                    Intent consentIntent = getParcelableCompat(
+                        extras, SmsRetriever.EXTRA_CONSENT_INTENT, Intent.class
+                    );
+                    if (consentIntent != null && consentLauncher != null) {
+                        try {
+                            consentLauncher.launch(consentIntent);
+                        } catch (ActivityNotFoundException e) {
+                            Log.w(TAG, "SMS consent dialog could not be launched", e);
+                        }
+                    }
+                } else if (statusCode == CommonStatusCodes.TIMEOUT) {
+                    Log.d(TAG, "Google SMS User Consent timed out (5 min window)");
+                    listening = false;
+                    unregisterReceiverSafe();
+                }
+            }
+        };
+
+        IntentFilter intentFilter = new IntentFilter(SmsRetriever.SMS_RETRIEVED_ACTION);
+        ContextCompat.registerReceiver(
+            context,
+            smsConsentReceiver,
+            intentFilter,
+            SmsRetriever.SEND_PERMISSION,
+            null,
+            ContextCompat.RECEIVER_EXPORTED
+        );
+    }
+
+    private void unregisterReceiverSafe() {
+        if (smsConsentReceiver != null) {
+            try {
+                if (getContext() != null) {
+                    getContext().unregisterReceiver(smsConsentReceiver);
+                }
+            } catch (IllegalArgumentException ignored) {
+                // Already unregistered
+            } catch (Exception e) {
+                Log.w(TAG, "unregisterReceiver failed", e);
+            }
+            smsConsentReceiver = null;
+        }
+    }
+
+    private void handleConsentResult(ActivityResult result) {
+        listening = false;
+        unregisterReceiverSafe();
+
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            Log.d(TAG, "User dismissed SMS consent sheet");
+            return;
+        }
+
+        String message = result.getData().getStringExtra(SmsRetriever.EXTRA_SMS_MESSAGE);
+        if (TextUtils.isEmpty(message)) return;
+
+        String normalized = normalizeDigits(message);
+        String code = extractCode(normalized);
+        if (code == null) {
+            Log.d(TAG, "SMS consented but no OTP code matched");
+            return;
+        }
+
+        emitCode(code);
+    }
+
+    private void emitCode(String code) {
+        if (code == null || getActivity() == null) return;
         getActivity().runOnUiThread(() -> {
-            if (!active) return;
             JSObject payload = new JSObject();
             payload.put("code", code);
-            Log.d(TAG, "emitting code to JS");
+            Log.d(TAG, "Emitting OTP code to JS via Google SMS User Consent");
             notifyListeners(EVENT_CODE, payload, true);
         });
     }
 
-    /**
-     * Reads the enabled_notification_listeners setting.
-     *
-     * The setting stores colon-separated "pkg/cls" pairs of bound listeners, so a
-     * substring test for our own flattened component name is what tells whether
-     * the user has granted access. Compared against ComponentName.flattenToString()
-     * rather than by hand-building the string, so it stays correct if the package
-     * or class is ever renamed.
-     */
-    private boolean isNotificationAccessGranted() {
-        String flat = new ComponentName(
-            getContext().getPackageName(), OtpNotificationListener.class.getName()
-        ).flattenToString();
-
-        try {
-            String enabled = Settings.Secure.getString(
-                getContext().getContentResolver(), "enabled_notification_listeners"
-            );
-            if (TextUtils.isEmpty(enabled)) return false;
-            for (String entry : enabled.split(":")) {
-                if (flat.equalsIgnoreCase(entry.trim())) return true;
+    private String extractCode(String text) {
+        Matcher kw = CODE_KEYWORD.matcher(text);
+        while (kw.find()) {
+            int from = kw.end();
+            Matcher run = CODE_RUN.matcher(text.substring(from));
+            String fallback = null;
+            while (run.find()) {
+                String candidate = run.group();
+                if (candidate.length() == 6) return candidate;
+                if (fallback == null) fallback = candidate;
             }
-            return false;
-        } catch (Exception e) {
-            // A malformed or unreadable setting must not crash the OTP screen;
-            // treating it as "not granted" degrades to manual entry.
-            Log.w(TAG, "could not read notification listener setting", e);
-            return false;
+            if (fallback != null) return fallback;
         }
+
+        Matcher any = SIX_DIGIT_RUN.matcher(text);
+        if (any.find()) return any.group();
+
+        return null;
+    }
+
+    private String normalizeDigits(String input) {
+        if (input == null || input.isEmpty()) return input;
+        StringBuilder sb = new StringBuilder(input.length());
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
+            int p = PERSIAN_DIGITS.indexOf(c);
+            if (p >= 0) { sb.append((char) ('0' + p)); continue; }
+            int a = ARABIC_DIGITS.indexOf(c);
+            if (a >= 0) { sb.append((char) ('0' + a)); continue; }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static <T> T getParcelableCompat(Bundle extras, String key, Class<T> clazz) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return extras.getParcelable(key, clazz);
+        }
+        Object raw = extras.getParcelable(key);
+        return clazz.isInstance(raw) ? clazz.cast(raw) : null;
     }
 }

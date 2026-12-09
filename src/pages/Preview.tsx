@@ -27,7 +27,8 @@ import { WATERMARK_TEXT } from '@/data/plans';
 import { exportToPDF } from '@/services/pdfExport';
 import { isNativeApp } from '@/lib/capacitor';
 import { LetterEditor } from '@/components/editor/LetterEditor';
-import { looksLikeHtml, htmlToPlainText, plainTextToHtml, sanitizeLetterHtml } from '@/lib/richtext';
+import { htmlToPlainText, looksLikeHtml, normalizeRichHtml } from '@/lib/richtext';
+import { anonymizeContent } from '@/services/aiEngine';
 import type { GeneratedLetter } from '@/types';
 
 export function Preview() {
@@ -38,6 +39,7 @@ export function Preview() {
   const setEditingLetterId = useAppStore((s) => s.setEditingLetterId);
   const discoveredLetter = useAppStore((s) => s.discoveredLetter);
   const activeLetterType = useAppStore((s) => s.activeLetterType);
+  const sourceTemplateId = useAppStore((s) => s.sourceTemplateId);
   const setPreviewUnsaved = useAppStore((s) => s.setPreviewUnsaved);
   const setPreviewSaveHandler = useAppStore((s) => s.setPreviewSaveHandler);
   const navigationBlocked = useAppStore((s) => s.navigationBlocked);
@@ -129,16 +131,22 @@ export function Preview() {
     }
   }, [editingLetterId, getLetter, setGeneratedContent, setPreviewUnsaved]);
 
-  // Check if this letter type was already saved as a template
+  // Check if this letter type was already saved as a template (or reused from one)
   useEffect(() => {
+    if (sourceTemplateId) {
+      const src = templates.find((t) => t.id === sourceTemplateId);
+      setExistingTemplateId(sourceTemplateId);
+      if (src) setTemplateRating(Math.round(src.myRating || src.rating));
+      return;
+    }
     if (activeLetterType) {
       const existing = templates.find((t) => t.letterType.id === activeLetterType.id);
       if (existing) {
         setExistingTemplateId(existing.id);
-        setTemplateRating(Math.round(existing.rating));
+        setTemplateRating(Math.round(existing.myRating || existing.rating));
       }
     }
-  }, [activeLetterType, templates]);
+  }, [activeLetterType, sourceTemplateId, templates]);
 
   const handleSave = async () => {
     if (editingLetterId) {
@@ -259,8 +267,9 @@ export function Preview() {
 
   const handleSaveTemplate = async () => {
     if (!activeLetterType || !discoveredLetter) return;
-    if (existingTemplateId) {
-      if (templateRating > 0) await rateTemplate(existingTemplateId, templateRating);
+    const targetId = existingTemplateId || sourceTemplateId;
+    if (targetId) {
+      if (templateRating > 0) await rateTemplate(targetId, templateRating);
       setTemplateSaved(true);
       setTimeout(() => setTemplateSaved(false), 2000);
       return;
@@ -271,6 +280,13 @@ export function Preview() {
       rawRequest: discoveredLetter.rawRequest,
       rating: templateRating,
       ratingCount: templateRating > 0 ? 1 : 0,
+      usageCount: 1,
+      sampleContent: anonymizeContent(
+        displayContent,
+        activeLetterType,
+        defaultProfile ?? null,
+        letter?.fieldValues ?? {},
+      ),
     });
     if (id) setExistingTemplateId(id);
     setTemplateSaved(true);
@@ -296,9 +312,7 @@ export function Preview() {
   };
 
   const displayContent = isEditing ? editContent : generatedContent;
-  const displayHtml = sanitizeLetterHtml(
-    looksLikeHtml(displayContent) ? displayContent : plainTextToHtml(displayContent),
-  );
+  const displayHtml = normalizeRichHtml(displayContent);
   const watermarkText = hasWatermark ? WATERMARK_TEXT : '';
 
   if (isLoading) {

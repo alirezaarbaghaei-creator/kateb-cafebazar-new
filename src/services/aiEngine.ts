@@ -1,4 +1,7 @@
 import type { LetterField, LetterType, Profile } from '@/types';
+import { looksLikeHtml, sanitizeLetterHtml } from '@/lib/richtext';
+import { parseSpokenPersianDate } from '@/utils/voiceFieldParser';
+import { toEnglishDigits, toPersianDigits } from '@/utils/jalali';
 
 const toneSignOffs: Record<string, string> = {
   formal: 'با تجدید احترام',
@@ -92,9 +95,9 @@ export function generateQuestion(
   let question = field.hint ?? field.label;
 
   if (field.type === 'date') {
-    question = `${field.hint ?? field.label} لطفاً تاریخ را به شمسی وارد کنید (مثلاً: ۱۴۰۵/۰۵/۱۵).`;
+    question = `${field.hint ?? field.label} لطفاً تاریخ را به شمسی وارد کنید (مثلاً ۱۴۰۵/۰۵/۱۵ یا صوتی بگویید «۲ خرداد»).`;
   } else if (field.type === 'select') {
-    question = `${field.hint ?? field.label} یکی از گزینه‌ها را انتخاب کنید.`;
+    question = `${field.hint ?? field.label} یکی از گزینه‌ها را انتخاب کنید یا نام آن را صوتی بگویید.`;
   } else if (field.optional) {
     question = `${field.hint ?? field.label} (این بخش اختیاری است، اما در صورت تکمیل، مکتوب شما کامل‌تر خواهد بود.)`;
   }
@@ -111,29 +114,53 @@ export function validateAnswer(
     return { valid: false, error: 'این فیلد اجباری است.' };
   }
   if (field.type === 'date' && answer.trim()) {
-    const clean = answer.replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
-    if (!/^\d{4}\/\d{1,2}\/\d{1,2}$/.test(clean.trim())) {
-      return { valid: false, error: 'فرمت تاریخ صحیح نیست. مثال: ۱۴۰۵/۰۵/۱۵' };
-    }
-  }
-  if (field.type === 'number' && answer.trim()) {
-    const clean = answer.replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
-    if (!/^\d+$/.test(clean.trim())) {
-      return { valid: false, error: 'لطفاً فقط عدد وارد کنید.' };
+    const clean = toEnglishDigits(answer).trim();
+    const isStandard = /^\d{4}\/\d{1,2}\/\d{1,2}$/.test(clean);
+    if (!isStandard && !parseSpokenPersianDate(answer)) {
+      return { valid: false, error: 'فرمت تاریخ صحیح نیست. مثال: ۱۴۰۵/۰۵/۱۵ یا «۲ خرداد»' };
     }
   }
   return { valid: true };
 }
 
 /**
- * Replace actual user data in generated letter content with {{placeholder}} tokens.
- * Used when saving a template so the preview never exposes personal info.
+ * Replace actual user data in generated letter content with {{placeholder}} tokens
+ * IN-PLACE, preserving all rich HTML formatting (tables, bold, colors, alignment).
+ * Used when saving a template so the preview looks identical to the AI output
+ * without ever exposing personal info.
  */
-function normalizePrivateValue(value: string): string {
-  return value
-    .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
-    .replace(/[\s\-_.()،؛:/\\]/g, '')
-    .toLowerCase();
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildFlexibleValueRegex(rawValue: string): RegExp | null {
+  const trimmed = rawValue.trim();
+  if (trimmed.length < 2) return null;
+
+  // Allow matching Persian or English digits interchangeably and flexible spaces/separators
+  const en = toEnglishDigits(trimmed);
+  let pattern = '';
+  for (let i = 0; i < en.length; i++) {
+    const ch = en[i];
+    if (/[0-9]/.test(ch)) {
+      const fa = toPersianDigits(ch);
+      pattern += `[${ch}${fa}]`;
+    } else if (/\s/.test(ch)) {
+      pattern += '\\s+';
+    } else if (ch === 'ی' || ch === 'ي') {
+      pattern += '[ییي]';
+    } else if (ch === 'ک' || ch === 'ك') {
+      pattern += '[کك]';
+    } else {
+      pattern += escapeRegex(ch);
+    }
+  }
+
+  try {
+    return new RegExp(pattern, 'gi');
+  } catch {
+    return null;
+  }
 }
 
 function profileFieldLabel(key: string): string {
@@ -141,7 +168,43 @@ function profileFieldLabel(key: string): string {
   if (normalizedKey.includes('phone') || normalizedKey.includes('mobile') || normalizedKey.includes('tel') || normalizedKey.includes('تماس') || normalizedKey.includes('موبایل') || normalizedKey.includes('تلفن')) return 'شماره تماس';
   if (normalizedKey.includes('employee') || normalizedKey.includes('personnel') || normalizedKey.includes('پرسنلی')) return 'کد پرسنلی';
   if (normalizedKey.includes('national') || normalizedKey.includes('ملی')) return 'کد ملی';
+  if (normalizedKey.includes('address') || normalizedKey.includes('آدرس') || normalizedKey.includes('نشانی')) return 'نشانی';
+  if (normalizedKey.includes('email') || normalizedKey.includes('ایمیل')) return 'ایمیل';
   return key;
+}
+
+function anonymizeTextSegment(
+  text: string,
+  replacements: { regex: RegExp; placeholder: string }[],
+  todayFa: string,
+  todayEn: string,
+): string {
+  let out = text;
+
+  // 1. Replace every known user/profile/field value in-place (longest first)
+  for (const { regex, placeholder } of replacements) {
+    out = out.replace(regex, placeholder);
+  }
+
+  // 2. Replace today's date in-place
+  if (todayFa) out = out.split(todayFa).join('{{تاریخ}}');
+  if (todayEn) out = out.split(todayEn).join('{{تاریخ}}');
+
+  // 3. Mask any residual sensitive PII patterns in-place (never deleting surrounding text)
+  // Iranian Sheba / IBAN
+  out = out.replace(/\bIR[0-9۰-۹]{22,24}\b/gi, '{{شماره شبا}}');
+  // 16-digit bank card numbers (with optional dashes/spaces)
+  out = out.replace(/(?<![0-9۰-۹])(?:[0-9۰-۹]{4}[\s\-]?){3}[0-9۰-۹]{4}(?![0-9۰-۹])/g, '{{شماره کارت}}');
+  // Iranian mobile numbers (09xxxxxxxxx / +989xxxxxxxxx)
+  out = out.replace(/(?:\+98|0098|0|۰)[9۹][0-9۰-۹]{2}[\s\-]?[0-9۰-۹]{3}[\s\-]?[0-9۰-۹]{4}/g, '{{شماره تماس}}');
+  // Email addresses
+  out = out.replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '{{ایمیل}}');
+  // 10-digit national IDs when preceded by national-id context
+  out = out.replace(/(کد\s*ملی\s*[:：]?\s*)([0-9۰-۹]{10})/g, '$1{{کد ملی}}');
+  // Employee code when preceded by employee-code context
+  out = out.replace(/((?:کد|شماره)\s*(?:پرسنلی|کارمندی)\s*[:：]?\s*)([0-9۰-۹]{3,12})/g, '$1{{کد پرسنلی}}');
+
+  return out;
 }
 
 export function anonymizeContent(
@@ -169,30 +232,56 @@ export function anonymizeContent(
     protectedValues.push({ value: fieldValues[field.id] ?? '', placeholder: `{{${field.label}}}` });
   }
 
-  const usableValues = protectedValues
-    .filter(({ value }) => value.trim().length > 1)
-    .sort((a, b) => b.value.length - a.value.length);
+  // Longest values first so partial substrings don't clobber full names/phrases
+  const replacements: { regex: RegExp; placeholder: string }[] = [];
+  const seen = new Set<string>();
+  for (const item of protectedValues
+    .filter(({ value }) => value.trim().length >= 2)
+    .sort((a, b) => b.value.trim().length - a.value.trim().length)) {
+    const key = toEnglishDigits(item.value.trim()).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const regex = buildFlexibleValueRegex(item.value);
+    if (regex) replacements.push({ regex, placeholder: item.placeholder });
+  }
 
-  const anonymizedLines = content.split('\n').map((line) => {
-    const normalizedLine = normalizePrivateValue(line);
-    const match = usableValues.find(({ value }) => normalizedLine.includes(normalizePrivateValue(value)));
-    if (match) return match.placeholder;
+  const todayFa = new Date().toLocaleDateString('fa-IR');
+  const todayEn = toEnglishDigits(todayFa);
 
-    const sensitivePlaceholders: string[] = [];
-    if (/(شماره\s*(تماس|تلفن)|تلفن|موبایل|همراه|phone|mobile|tel)/i.test(line)) sensitivePlaceholders.push('{{شماره تماس}}');
-    if (/(کد|شماره)\s*(پرسنلی|کارمندی|کارکنان)|employee|personnel/i.test(line)) sensitivePlaceholders.push('{{کد پرسنلی}}');
-    if (/(کد\s*ملی|national\s*id)/i.test(line)) sensitivePlaceholders.push('{{کد ملی}}');
-    if (sensitivePlaceholders.length > 0) return [...new Set(sensitivePlaceholders)].join(' ');
-    return line;
-  });
+  // Rich HTML path: walk ONLY DOM text nodes so every tag, table, color, bold, and alignment stays intact!
+  if (looksLikeHtml(content) && typeof document !== 'undefined') {
+    const container = document.createElement('div');
+    container.innerHTML = sanitizeLetterHtml(content);
 
-  let result = anonymizedLines.join('\n');
-  const today = new Date().toLocaleDateString('fa-IR');
-  if (today) result = result.split(today).join('{{تاریخ}}');
-  return result;
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const textNodes: Text[] = [];
+    let current = walker.nextNode();
+    while (current) {
+      textNodes.push(current as Text);
+      current = walker.nextNode();
+    }
+
+    for (const node of textNodes) {
+      if (node.nodeValue && node.nodeValue.trim()) {
+        node.nodeValue = anonymizeTextSegment(node.nodeValue, replacements, todayFa, todayEn);
+      }
+    }
+
+    return sanitizeLetterHtml(container.innerHTML);
+  }
+
+  // Legacy plain-text path: replace in-place without deleting lines
+  return anonymizeTextSegment(content, replacements, todayFa, todayEn);
 }
 
-/** Build a local fallback document (used when AI generation fails) */
+function escapeHtmlBasic(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/** Build a local fallback document in clean rich HTML (used when AI generation fails) */
 export function buildLetter(
   letterType: LetterType,
   profile: Profile | null,
@@ -203,64 +292,47 @@ export function buildLetter(
   const opening = toneOpenings[tone] ?? 'با سلام و احترام،';
   const signOff = toneSignOffs[tone] ?? 'با تجدید احترام';
   const isFormal = tone === 'formal';
-  const isFriendly = tone === 'friendly';
 
-  const details = letterType.fields
-    .filter((field) => fieldValues[field.id]?.trim())
-    .map((field) => isFormal
-      ? `در خصوص ${field.label}، ${fieldValues[field.id].trim()} اعلام می‌گردد.`
-      : `${field.label}: ${fieldValues[field.id].trim()}`)
-    .join(' ');
+  const filledFields = letterType.fields.filter((field) => fieldValues[field.id]?.trim());
 
-  if (isFriendly && !profile) {
-    return `${today}
+  const detailsTable =
+    filledFields.length >= 2
+      ? `<table><thead><tr><th>عنوان</th><th>توضیحات</th></tr></thead><tbody>${filledFields
+          .map(
+            (f) =>
+              `<tr><td><strong>${escapeHtmlBasic(f.label)}</strong></td><td>${escapeHtmlBasic(fieldValues[f.id].trim())}</td></tr>`,
+          )
+          .join('')}</tbody></table>`
+      : filledFields.length === 1
+        ? `<p style="text-align: justify">در خصوص <strong>${escapeHtmlBasic(filledFields[0].label)}</strong>، ${escapeHtmlBasic(fieldValues[filledFields[0].id].trim())} اعلام می‌گردد.</p>`
+        : '<p style="text-align: justify">با توجه به موضوع مطرح‌شده، خواهشمند است درخواست حاضر بررسی و نتیجه آن اعلام شود.</p>';
 
-گیرنده محترم
+  const introLine = profile
+    ? isFormal
+      ? `<p style="text-align: justify">این‌جانب <strong>${escapeHtmlBasic(profile.fullName)}</strong>${profile.nationalId ? `، دارای کد ملی ${escapeHtmlBasic(profile.nationalId)}` : ''}${profile.employeeCode ? `، کد پرسنلی ${escapeHtmlBasic(profile.employeeCode)}` : ''}${profile.jobTitle ? `، ${escapeHtmlBasic(profile.jobTitle)}` : ''}${profile.organization ? ` در ${escapeHtmlBasic(profile.organization)}` : ''}، به استحضار می‌رساند:</p>`
+      : `<p style="text-align: right"><strong>${escapeHtmlBasic(profile.fullName)}</strong>${profile.jobTitle ? ` — ${escapeHtmlBasic(profile.jobTitle)}` : ''}${profile.organization ? ` (${escapeHtmlBasic(profile.organization)})` : ''}</p>`
+    : '';
 
-موضوع: ${letterType.title}
+  const closingLine = isFormal
+    ? '<p style="text-align: justify">با عنایت به مراتب فوق و با توجه به ضرورت موضوع، خواهشمند است دستور فرمایید درخواست این‌جانب بررسی شده و اقدامات لازم انجام پذیرد. پیشاپیش از توجه و مساعدت جناب‌عالی سپاسگزارم.</p>'
+    : '';
 
-${opening}
+  const signature = profile
+    ? `<p style="text-align: left"><strong>${escapeHtmlBasic(signOff)}</strong><br>${escapeHtmlBasic(profile.fullName)}${profile.jobTitle ? `<br>${escapeHtmlBasic(profile.jobTitle)}${profile.organization ? ` - ${escapeHtmlBasic(profile.organization)}` : ''}` : ''}</p>`
+    : `<p style="text-align: left"><strong>${escapeHtmlBasic(signOff)}</strong><br>اینجانب</p>`;
 
-${details || 'با توجه به موضوع مطرح‌شده، خواهشمند است درخواست حاضر بررسی و نتیجه آن اعلام شود.'}
-
-${signOff}
-اینجانب`;
-  }
-
-  if (!profile) {
-    return `${isFormal ? 'بسمه تعالی\n\n' : ''}${today}
-
-گیرنده محترم
-
-موضوع: ${letterType.title}
-
-${opening}
-
-${details || 'با توجه به موضوع مطرح‌شده، خواهشمند است درخواست حاضر بررسی و نتیجه آن اعلام شود.'}
-
-${isFormal ? 'با عنایت به مراتب فوق، خواهشمند است دستور فرمایید موضوع بررسی و اقدامات لازم انجام شود. پیشاپیش از توجه و مساعدت شما سپاسگزارم.' : ''}
-
-${signOff}
-اینجانب`;
-  }
-
-  return `${isFormal ? 'بسمه تعالی\n\n' : ''}${today}
-
-گیرنده محترم
-
-موضوع: ${letterType.title}
-
-${opening}
-
-${isFormal
-  ? `این‌جانب ${profile.fullName}، دارای کد ملی ${profile.nationalId}، کد پرسنلی ${profile.employeeCode}، ${profile.jobTitle} در ${profile.organization}، به استحضار می‌رساند:`
-  : `${profile.fullName}${profile.jobTitle ? `، ${profile.jobTitle}` : ''}${profile.organization ? `، ${profile.organization}` : ''}`}
-
-${details || 'با توجه به موضوع مطرح‌شده، خواهشمند است درخواست حاضر بررسی و نتیجه آن اعلام شود.'}
-
-${isFormal ? 'با عنایت به مراتب فوق و با توجه به ضرورت موضوع، خواهشمند است دستور فرمایید درخواست این‌جانب بررسی شده و در صورت صلاحدید، اقدامات لازم در این خصوص انجام پذیرد. پیشاپیش از توجه و مساعدت جناب‌عالی سپاسگزارم.' : ''}
-
-${signOff}،
-${profile.fullName}
-${profile.jobTitle}${profile.organization ? ` - ${profile.organization}` : ''}`;
+  return [
+    isFormal ? '<p style="text-align: center"><strong>بسمه تعالی</strong></p>' : '',
+    `<p style="text-align: left"><strong>تاریخ:</strong> ${escapeHtmlBasic(today)}</p>`,
+    '<p style="text-align: right"><strong>گیرنده محترم</strong></p>',
+    `<p style="text-align: right"><strong><span style="color: #2563eb">موضوع:</span></strong> <strong>${escapeHtmlBasic(letterType.title)}</strong></p>`,
+    '<hr>',
+    `<p style="text-align: right">${escapeHtmlBasic(opening)}</p>`,
+    introLine,
+    detailsTable,
+    closingLine,
+    signature,
+  ]
+    .filter(Boolean)
+    .join('');
 }

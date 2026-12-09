@@ -181,6 +181,13 @@ export async function rateTemplateApi(templateId: string, rating: number) {
 export async function updateTemplateRatingApi(templateId: string, rating: number) {
   return apiCall('templates_update_rating', { template_id: templateId, rating }).then((d) => d.data);
 }
+export async function recordTemplateUseApi(templateId: string): Promise<{ usage_count?: number } | null> {
+  try {
+    return await apiCall('templates_use', { template_id: templateId }).then((d) => d.data ?? d);
+  } catch {
+    return null;
+  }
+}
 export async function deleteTemplateApi(id: string) {
   return apiCall('templates_delete', { id });
 }

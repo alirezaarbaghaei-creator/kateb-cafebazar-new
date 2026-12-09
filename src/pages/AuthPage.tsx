@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { PenLine, Phone, Loader2, AlertCircle, Sparkles, KeyRound, ArrowRight, Lock, Eye, EyeOff, User, FileText, Bell, X } from 'lucide-react';
+import { PenLine, Phone, Loader2, AlertCircle, Sparkles, KeyRound, ArrowRight, Lock, Eye, EyeOff, User, FileText, X } from 'lucide-react';
 import * as api from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
 import { ensureSmsAutofillPlugin, getSmsAutofillPluginSync } from '@/services/smsAutofillPlugin';
@@ -25,59 +25,11 @@ export function AuthPage() {
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [showTerms, setShowTerms] = useState(false);
 
-  /**
-   * Mirror of isExistingUser for the SMS listener.
-   *
-   * The listener is registered once when the OTP step opens, which is BEFORE
-   * otpSend() has answered whether this phone number is known. State captured
-   * then would keep the stale initial `false` forever and every autofill would
-   * be treated as a new user (code filled in, never submitted). A ref lets the
-   * same listener always read the current answer without being torn down and
-   * rebuilt — see the autofill effect for why re-running it is unsafe.
-   */
   const isExistingUserRef = useRef(false);
   isExistingUserRef.current = isExistingUser;
 
-  /**
-   * Set when the user taps "send code" without notification access yet.
-   *
-   * The tap opens Settings and returns without sending; when the user comes back
-   * and the resume probe finds access granted, this flag tells the probe to send
-   * the OTP for them. A ref because it is read inside the resume effect, which is
-   * mounted once and must not re-subscribe just to see a boolean change.
-   */
-  const pendingSendRef = useRef(false);
-
-  /**
-   * Latest phone number, mirrored for handlers that outlive their render.
-   *
-   * The resume effect is mounted once ([] deps) and must not re-subscribe to see
-   * a new phone, but doSendOtp needs the current value. A ref gives the same
-   * "always current" guarantee the autofill handler uses for isExistingUser,
-   * without tearing the listener down and rebuilding it.
-   */
   const phoneRef = useRef('');
   phoneRef.current = phone;
-
-  /**
-   * Whether the user has granted notification access, probed on the phone step.
-   *
-   * State, not a ref, because the OTP screen renders a different block depending
-   * on it and that block must disappear the moment access is granted: the user
-   * leaves for Settings, flips the toggle, and comes back, so this has to re-probe
-   * on resume and re-render without them reloading anything.
-   */
-  const [accessGranted, setAccessGranted] = useState(false);
-
-  /**
-   * Whether the "grant notification access?" confirm dialog is open.
-   *
-   * Shown instead of jumping straight to Settings when the user taps "send
-   * code" without access: "yes" opens Settings (the resume probe then sends
-   * the code if they return with access granted), "no" sends the code right
-   * away.
-   */
-  const [showAccessDialog, setShowAccessDialog] = useState(false);
 
   useEffect(() => {
     if (timer <= 0) return;
@@ -86,137 +38,75 @@ export function AuthPage() {
   }, [timer]);
 
   /**
-   * Checks notification access once when the phone step opens.
+   * Zero-permission OTP autofill — active while the OTP step is on screen.
    *
-   * Notification access is a Settings toggle rather than a runtime permission, so
-   * there is no dialog to pre-empt and nothing to ask for here — this only reads
-   * state. The first login shows a hint on the OTP screen with a button that calls
-   * openSettings(); every login after that finds enabled=true and shows nothing.
-   *
-   * Fire-and-forget: no plugin (browser) or a failed probe leaves it false, which
-   * just means manual code entry — autofill must never be able to block a login.
-   */
-  useEffect(() => {
-    if (step !== 'phone') return;
-
-    void (async () => {
-      const ok = await ensureSmsAutofillPlugin();
-      if (!ok) return;
-      const plugin = getSmsAutofillPluginSync();
-      if (!plugin) return;
-      try {
-        const res = await plugin.isEnabled();
-        setAccessGranted(!!(res && res.enabled));
-      } catch (err) {
-        console.warn('[sms-autofill] isEnabled failed', err);
-      }
-    })();
-  }, [step]);
-
-  /**
-   * Re-probes when the app comes back to the foreground.
-   *
-   * Needed because granting access happens OUTSIDE the app: the user taps the
-   * button, lands in Settings, flips the toggle, and returns. Without this the OTP
-   * screen would keep showing "enable autofill" with access already granted, and
-   * the hint would only clear on the next login.
-   *
-   * visibilitychange rather than Capacitor's appStateChange, to avoid pulling in a
-   * second plugin for one boolean; it fires on resume in the Android WebView, which
-   * is the only case that matters here.
-   */
-  useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState !== 'visible') return;
-      const plugin = getSmsAutofillPluginSync();
-      if (!plugin) return;
-      void (async () => {
-        try {
-          const res = await plugin.isEnabled();
-          const granted = !!(res && res.enabled);
-          setAccessGranted(granted);
-          // The user came back from the Settings page this tap opened. If they
-          // granted access, complete the send they originally asked for; the
-          // message goes out now that the listener is in place to catch it.
-          // Cleared first so a spurious second resume can't double-send.
-          if (granted && pendingSendRef.current) {
-            pendingSendRef.current = false;
-            setError('');
-            await doSendOtp();
-          }
-        } catch (err) {
-          console.warn('[sms-autofill] isEnabled on resume failed', err);
-        }
-      })();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
-  }, []);
-
-  /**
-   * SMS autofill — active ONLY while the OTP step is on screen.
-   *
-   * Why the effect keys on [step] alone: the native plugin is a singleton
-   * listener, so starting it once for the whole page would leave it reading
-   * notifications during the phone, register and password steps too. Re-keying on
-   * step makes "enter OTP step -> arm -> leave -> disarm" exact, and the plugin
-   * drops every code that arrives while disarmed.
-   *
-   * Unlike the old RECEIVE_SMS version there is no registration race at all: the
-   * system binds OtpNotificationListener for as long as notification access is
-   * granted, so there is no window in which the code can arrive before anything is
-   * listening. That was the entire reason autofill looked broken on device.
-   *
-   * isExistingUser is deliberately NOT a dependency, even though the handler
-   * needs it. React batches the setIsExistingUser()/setStep() pair from
-   * otpSend() into one commit, so today there would be no intermediate render —
-   * but if that ever changed, the extra commit would run cleanup and the effect
-   * body concurrently, and a stop() landing after the next start() would leave the
-   * plugin disarmed and autofill silently dead. Reading the flag from a ref keeps
-   * the handler current without re-running the effect, so there is exactly one
-   * arm/disarm per OTP step and no ordering hazard.
-   *
-   * Everything is best-effort: no plugin (browser), access not granted, or a
-   * failed start all resolve to plain manual entry with no error shown, because
-   * autofill is a convenience and must never block a login.
+   * - On Android native: uses Google Play Services SMS User Consent API
+   *   (no SMS permissions, no notification access, no Settings redirect).
+   * - On mobile browsers: uses the WebOTP API (`navigator.credentials.get({ otp })`)
+   *   alongside `autoComplete="one-time-code"` on the input.
    */
   useEffect(() => {
     if (step !== 'otp') return;
 
     let handle: { remove: () => void } | null = null;
     let cancelled = false;
+    const webOtpAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
 
-    const run = async () => {
+    const handleAutofillCode = (rawCode: string) => {
+      const cleaned = rawCode.replace(/\D/g, '').slice(0, 6);
+      if (!cleaned) return;
+      setCode(cleaned);
+      if (isExistingUserRef.current && cleaned.length === 6) {
+        void runVerifyOtp(cleaned);
+      }
+    };
+
+    const runNative = async () => {
       const ok = await ensureSmsAutofillPlugin();
-      if (!ok || cancelled) return;
+      if (!ok || cancelled) return false;
 
       const plugin = getSmsAutofillPluginSync();
-      if (!plugin) return;
+      if (!plugin) return false;
 
-      // addListener() must be awaited BEFORE start(): a code can arrive between
-      // the two calls, and a listener armed ahead of its JS handler would read
-      // the code and drop it on the floor.
       handle = await plugin.addListener('code', (data: SmsCodeEvent) => {
         if (!data || typeof data.code !== 'string') return;
-        setCode(data.code);
-        // Auto-submit only for a returning user. A new user still has to enter a
-        // name and password, so their code is only filled in and the form waits.
-        if (isExistingUserRef.current) {
-          void runVerifyOtp(data.code);
-        }
+        handleAutofillCode(data.code);
       });
 
       if (cancelled) {
         await handle.remove();
-        return;
+        return true;
       }
       await plugin.start();
+      return true;
     };
 
-    void run();
+    const runWebOtp = async () => {
+      if (typeof navigator === 'undefined' || !('credentials' in navigator) || !('OTPCredential' in window)) {
+        return;
+      }
+      try {
+        const cred = (await (navigator.credentials as any).get({
+          otp: { transport: ['sms'] },
+          signal: webOtpAbort?.signal,
+        })) as { code?: string } | null;
+        if (!cancelled && cred?.code) {
+          handleAutofillCode(cred.code);
+        }
+      } catch {
+        // Aborted or unsupported — manual entry stays available
+      }
+    };
+
+    void runNative().then((isNative) => {
+      if (!isNative && !cancelled) {
+        void runWebOtp();
+      }
+    });
 
     return () => {
       cancelled = true;
+      webOtpAbort?.abort();
       void handle?.remove();
       const plugin = getSmsAutofillPluginSync();
       if (plugin) void plugin.stop();
@@ -225,16 +115,18 @@ export function AuthPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
 
-  /**
-   * The actual OTP request, extracted so the resume probe can replay it.
-   *
-   * handleSendOtp owns the access check; this owns the network call and the step
-   * transition. Splitting them lets the resume effect call the same send after
-   * the user grants access in Settings, without duplicating the call.
-   */
   const doSendOtp = async () => {
     setLoading(true);
     try {
+      // Pre-arm Google SMS User Consent before requesting the SMS so the
+      // 5-minute listening window is already open when the message arrives.
+      const hasPlugin = await ensureSmsAutofillPlugin();
+      if (hasPlugin) {
+        const plugin = getSmsAutofillPluginSync();
+        if (plugin) {
+          void plugin.start().catch(() => {});
+        }
+      }
       const res = await api.otpSend(phoneRef.current);
       setIsExistingUser(res.is_existing_user);
       setStep('otp');
@@ -246,21 +138,6 @@ export function AuthPage() {
     }
   };
 
-  /**
-   * Sends the OTP. Before it fires, notification access is confirmed so the code
-   * can be read automatically the moment the SMS lands.
-   *
-   * WHY HERE AND NOT ON THE OTP SCREEN: the previous flow sent the SMS first and
-   * only then showed an "enable autofill" hint. That is too late in practice —
-   * the message arrives within seconds and the notification is already posted
-   * (and passed over) by the time the user finds the toggle. Asking up front, on
-   * the same tap that sends the code, removes that whole class of miss.
-   *
-   * The ask is a confirm dialog, not a blind jump: confirming opens Settings
-   * (the pending send fires on return with access granted); declining sends
-   * the code right away and manual entry keeps working. Autofill never gates
-   * the login.
-   */
   const handleSendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -268,70 +145,9 @@ export function AuthPage() {
       setError('شماره موبایل نامعتبر است. مثال: 09123456789');
       return;
     }
-
-    // First tap on this device (no access yet): open Settings and stop. The SMS
-    // is deliberately NOT sent here — the whole point is to have access in place
-    // before the message exists. Returning from Settings re-probes and, if
-    // granted, sends the OTP for them automatically.
-    //
-    // The check re-probes rather than trusting `accessGranted` state: that state
-    // can still be its initial false for a moment while the phone-step probe
-    // resolves, and a returning user who already granted access must not be sent
-    // back to Settings on every login. isEnabled() is the authoritative source.
-    let granted = accessGranted;
-    const plugin = getSmsAutofillPluginSync();
-    if (!granted && plugin) {
-      try {
-        const res = await plugin.isEnabled();
-        granted = !!(res && res.enabled);
-        if (granted) setAccessGranted(true);
-      } catch (err) {
-        console.warn('[sms-autofill] isEnabled failed', err);
-      }
-    }
-    if (!granted) {
-      // No access yet: ASK FIRST via the confirm dialog. Confirming marks
-      // the send pending and opens Settings (the resume probe then sends
-      // the code when they return with access granted); declining sends
-      // the code right away. Never jump to Settings without asking.
-      setShowAccessDialog(true);
-      return;
-    }
-
     await doSendOtp();
   };
 
-  /** Runs when the user confirms the access dialog: mark pending, open Settings. */
-  async function confirmOpenAccessSettings() {
-    setShowAccessDialog(false);
-    const plugin = getSmsAutofillPluginSync();
-    if (!plugin) return;
-    pendingSendRef.current = true;
-    try {
-      await plugin.openSettings();
-    } catch (err) {
-      pendingSendRef.current = false;
-      console.warn('[auth] openSettings failed', err);
-    }
-  }
-
-  /** Runs when the user declines the access dialog: send the code right away. */
-  function declineAccessAndSend() {
-    setShowAccessDialog(false);
-    void doSendOtp();
-  }
-
-  /**
-   * Single verification path for BOTH the submit button and SMS autofill.
-   * Taking the code as an argument is what lets autofill reuse it: the 'code'
-   * event arrives asynchronously, long after the closure over `code` state was
-   * created, so reading `code` from state there would always verify a stale
-   * (usually still empty) value.
-   *
-   * Autofill only auto-submits for a returning user. A new user still has to
-   * enter a name and password first, so their code is only filled in and the
-   * form is left waiting for the tap.
-   */
   const runVerifyOtp = async (value: string) => {
     setError('');
     if (value.length !== 6) {
@@ -339,14 +155,14 @@ export function AuthPage() {
       return;
     }
     // If new user, go to registration step to collect name + password
-    if (!isExistingUser) {
+    if (!isExistingUserRef.current) {
       setStep('register');
       return;
     }
     // Existing user: verify and log in directly
     setLoading(true);
     try {
-      const res = await api.otpVerify(phone, value);
+      const res = await api.otpVerify(phoneRef.current, value);
       setSession(res.token, res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'کد اشتباه است');
@@ -515,40 +331,8 @@ export function AuthPage() {
                         className="w-full rounded-xl border border-slate-200 bg-white/80 py-3 pr-11 pl-4 text-lg font-mono tracking-[0.5em] text-slate-900 placeholder:text-slate-300 focus-ring text-center"
                       />
                     </div>
-                    {/* Two different messages depending on whether the user has
-                        already enabled notification access. The probe runs on the
-                        phone step, before the SMS was sent, so on every login
-                        after the first it is already true and this whole block is
-                        replaced by the quiet one-liner. */}
-                    {!accessGranted && (
-                      <div className="mt-2 rounded-lg bg-amber-50 border border-amber-100 p-2.5">
-                        <p className="text-[11px] leading-relaxed text-amber-800 mb-2">
-                          برای خواندن خودکار کد، دسترسی «اعلان‌ها» را برای کاتب فعال کنید.
-                          هیچ مجوز پیامکی درخواست نمی‌شود.
-                        </p>
-                        <button type="button"
-                          onClick={async () => {
-                            const plugin = getSmsAutofillPluginSync();
-                            if (!plugin) return;
-                            try {
-                              await plugin.openSettings();
-                            } catch (err) {
-                              console.warn('[sms-autofill] openSettings failed', err);
-                            }
-                          }}
-                          className="text-[11px] font-medium text-amber-700 underline">
-                          فعال‌سازی خواندن خودکار
-                        </button>
-                      </div>
-                    )}
-                    {/* Covers the paths the listener cannot: a browser, a device
-                        where the messaging app does not post the SMS as a
-                        notification, or a ROM that hides notification bodies.
-                        Kept subtle — the field above is the same one autofill
-                        writes into, so a user who saw it fill itself in never
-                        reads this line. */}
                     <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
-                      کد به‌صورت خودکار خوانده می‌شود؛ در غیر این صورت می‌توانید از پیامک کپی کنید.
+                      پس از دریافت پیامک، بدون نیاز به مجوز می‌توانید با یک لمس کد را وارد کنید یا به‌صورت دستی تایپ نمایید.
                     </p>
                   </div>
                   {error && <ErrorBox text={error} />}
@@ -729,51 +513,6 @@ export function AuthPage() {
           </div>
         </div>
       </motion.div>
-
-      {/* Access-confirm dialog: mounted at page root so `fixed` tracks the viewport. */}
-          <AnimatePresence>
-            {showAccessDialog && (
-              <motion.div
-                initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"
-                onClick={() => setShowAccessDialog(false)}
-              >
-                <motion.div
-                  initial={{ opacity: 0, y: 24, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 24, scale: 0.98 }}
-                  transition={{ type: 'spring', stiffness: 400, damping: 32 }}
-                  dir="rtl" role="dialog" aria-modal="true" aria-labelledby="access-dialog-title"
-                  onClick={(e) => e.stopPropagation()}
-                  className="mx-auto w-full max-w-[calc(100vw-2rem)] sm:max-w-sm max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl"
-                >
-                  <div className="flex items-start gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-50">
-                      <Bell className="h-5 w-5 text-sky-600" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h3 id="access-dialog-title" className="text-sm font-bold text-slate-800">تکمیل خودکار کد تأیید</h3>
-                      <p className="mt-1 text-xs leading-6 text-slate-500">
-                        می‌خواهی کاتب به اعلان‌ها دسترسی داشته باشد تا پیامک حاوی کد را بخواند و آن را خودکار وارد کند؟ اگر نخواهی، کد را مثل همیشه خودت وارد می‌کنی.
-                      </p>
-                    </div>
-                    <button type="button" onClick={() => setShowAccessDialog(false)} aria-label="بستن"
-                      className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600">
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-                  <div className="mt-4 space-y-2">
-                    <button type="button" onClick={confirmOpenAccessSettings}
-                      className="w-full rounded-xl bg-sky-600 py-3 text-sm font-semibold text-white transition-colors hover:bg-sky-700">
-                      بله، باز کردن تنظیمات
-                    </button>
-                    <button type="button" onClick={declineAccessAndSend}
-                      className="w-full rounded-xl border border-slate-200 bg-white py-3 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-50">
-                      نه، همین حالا کد را بفرست
-                    </button>
-                  </div>
-                </motion.div>
-              </motion.div>
-            )}
-          </AnimatePresence>
     </div>
   );
 }

@@ -133,6 +133,8 @@ export interface SavedTemplate {
   rating: number;
   /** Number of ratings */
   ratingCount: number;
+  /** Number of times users have used this template */
+  usageCount?: number;
   /** Current user's own rating for this template, 0 if unrated */
   myRating?: number;
   /** Creator display name */

@@ -1,10 +1,12 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { Send, Sparkles, Check, X, CalendarClock, MapPin } from 'lucide-react';
+import { Send, Sparkles, Check, X, CalendarClock, MapPin, Mic, Trash2 } from 'lucide-react';
 import { useManagerStore } from '@/store/managerStore';
 import { callLLM, isLLMError, type ClarifyData } from '@/services/manager/managerLlm';
 import { managerAi } from '@/services/manager/managerAi';
 import { findFreeSlots } from '@/services/manager/schedulingEngine';
 import { scheduleTaskReminder } from '@/services/manager/notifications';
+import { useVoiceInput } from '@/hooks/useVoiceInput';
+import { VoiceMicButton, VoiceRecordingBanner } from '@/components/VoiceRecorderBar';
 import type { AIIntent } from '@/types/manager';
 import {
   getTodayJalali,
@@ -23,6 +25,7 @@ interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  isVoice?: boolean;
   intentData?: Record<string, unknown> | null;
   actions?: { label: string; type: 'confirm' | 'cancel' }[];
   clarify?: ClarifyData | null;
@@ -338,6 +341,28 @@ export function AssistantTab() {
     void processUserInput(text);
   }, [input, thinking, pushMessage, processUserInput]);
 
+  const voice = useVoiceInput({
+    lang: 'fa-IR',
+    onInterim: (spoken) => {
+      setInput(spoken);
+    },
+    onFinish: (spoken) => {
+      const text = spoken.trim();
+      if (!text) return;
+      pushMessage({ role: 'user', content: text, isVoice: true });
+      setInput('');
+      void processUserInput(text);
+    },
+  });
+
+  const handleToggleVoice = useCallback(() => {
+    if (voice.isListening) {
+      voice.stop();
+    } else {
+      voice.start();
+    }
+  }, [voice]);
+
   const handleActionClick = useCallback(
     async (action: 'confirm' | 'cancel', msg: ChatMessage) => {
       clearActions();
@@ -376,6 +401,12 @@ export function AssistantTab() {
                   : 'glass rounded-br-md text-slate-700'
               }`}
             >
+              {m.isVoice && m.role === 'user' && (
+                <div className="flex items-center gap-1 text-[10px] text-indigo-200">
+                  <Mic className="h-3 w-3" />
+                  <span>پیام صوتی</span>
+                </div>
+              )}
               <p className="whitespace-pre-line text-right">{m.content}</p>
 
               {m.clarify && m.clarify.quickReplies.length > 0 && (
@@ -446,8 +477,31 @@ export function AssistantTab() {
         </div>
       )}
 
+      {/* Voice recording status */}
+      <VoiceRecordingBanner
+        isListening={voice.isListening}
+        duration={voice.duration}
+        transcript={voice.transcript}
+        error={voice.error}
+        confirmLabel="ارسال صوتی"
+        confirmIcon="send"
+        onStop={voice.stop}
+        onCancel={() => {
+          voice.cancel();
+          setInput('');
+        }}
+        onDismissError={voice.clearError}
+      />
+
       {/* Input */}
       <div className="glass flex items-center gap-2 rounded-2xl p-2">
+        <VoiceMicButton
+          size="sm"
+          isListening={voice.isListening}
+          disabled={thinking}
+          onClick={handleToggleVoice}
+          title={voice.isListening ? 'توقف و ارسال پیام صوتی' : 'ارسال پیام صوتی'}
+        />
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
@@ -457,11 +511,29 @@ export function AssistantTab() {
               handleSend();
             }
           }}
-          placeholder="بنویس... مثلاً «پنجشنبه ساعت ۱۵ آزمایش دارم»"
+          placeholder="بنویس یا با میکروفون بگو... مثلاً «پنجشنبه ساعت ۱۵ آزمایش دارم»"
           className="flex-1 bg-transparent px-3 py-2 text-sm text-slate-700 placeholder:text-slate-400 focus:outline-none"
         />
+        {input.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              if (voice.isListening) voice.cancel();
+              setInput('');
+            }}
+            disabled={thinking}
+            title="حذف کل متن"
+            aria-label="حذف کل متن"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-red-500 hover:bg-red-50 hover:text-red-600 transition-colors disabled:opacity-40"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        )}
         <button
-          onClick={handleSend}
+          onClick={() => {
+            if (voice.isListening) voice.stop();
+            else handleSend();
+          }}
           disabled={!input.trim() || thinking}
           className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white transition-colors hover:bg-indigo-700 disabled:opacity-40"
           aria-label="ارسال"

@@ -18,6 +18,8 @@ import {
   Calendar,
   PenLine,
   Zap,
+  Mic,
+  Trash2,
 } from 'lucide-react';
 import { useAppStore } from '@/store/appStore';
 import { useProfileStore } from '@/store/profileStore';
@@ -27,6 +29,8 @@ import { usePlanStore } from '@/store/planStore';
 import { aiDiscoverLetterType, type AIDiscoveryResult, NetworkOfflineError, NetworkRequestError } from '@/services/deepseek';
 import { isOnline } from '@/lib/network';
 import { categoryLabels, categoryColors } from '@/data/templates';
+import { useVoiceInput } from '@/hooks/useVoiceInput';
+import { VoiceMicButton, VoiceRecordingBanner } from '@/components/VoiceRecorderBar';
 import type { LetterType, LetterField, SavedTemplate } from '@/types';
 
 export function Discovery() {
@@ -41,6 +45,8 @@ export function Discovery() {
   const setCachedDiscovery = useAppStore((s) => s.setCachedDiscovery);
   const cachedQuery = useAppStore((s) => s.cachedDiscoveryQuery);
   const setCachedQuery = useAppStore((s) => s.setCachedDiscoveryQuery);
+  const voicePromptHighlight = useAppStore((s) => s.voicePromptHighlight);
+  const setVoicePromptHighlight = useAppStore((s) => s.setVoicePromptHighlight);
 
   const profiles = useProfileStore((s) => s.profiles);
   const defaultProfile = profiles.find((p) => p.isDefault) ?? profiles[0];
@@ -73,6 +79,37 @@ export function Discovery() {
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [matchedTemplates, setMatchedTemplates] = useState<SavedTemplate[]>([]);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const voiceBaseQueryRef = useRef('');
+
+  const voice = useVoiceInput({
+    lang: 'fa-IR',
+    onInterim: (spoken) => {
+      const base = voiceBaseQueryRef.current;
+      setQuery(base ? `${base} ${spoken}`.trim() : spoken);
+    },
+    onFinish: (spoken) => {
+      const base = voiceBaseQueryRef.current;
+      const merged = base ? `${base} ${spoken}`.trim() : spoken;
+      setQuery(merged);
+      setCachedQuery(merged);
+    },
+  });
+
+  useEffect(() => {
+    if (!voicePromptHighlight) return;
+    const timer = setTimeout(() => setVoicePromptHighlight(false), 5000);
+    return () => clearTimeout(timer);
+  }, [voicePromptHighlight, setVoicePromptHighlight]);
+
+  const handleToggleVoice = () => {
+    if (voice.isListening) {
+      voice.stop();
+    } else {
+      voiceBaseQueryRef.current = query.trim();
+      setVoicePromptHighlight(false);
+      voice.start();
+    }
+  };
 
   const aiRemaining = getAiAssistantLimit() - aiAssistantUsage;
   const templateRemaining = getTemplateLimit() - templateUsage;
@@ -190,6 +227,7 @@ export function Discovery() {
       tone: result.tone,
     };
 
+    setSourceTemplateId(null);
     setActiveLetterType(letterType);
     setUseProfileForLetter(useProfile);
     setDiscoveredLetter({
@@ -238,9 +276,15 @@ export function Discovery() {
             <Sparkles className="h-5 w-5" />
           </div>
           <div className="flex-1">
-            <p className="text-sm font-semibold text-slate-900">دستیار هوشمند</p>
+            <div className="flex items-center gap-2 flex-wrap">
+              <p className="text-sm font-semibold text-slate-900">دستیار هوشمند</p>
+              <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 border border-teal-200/70 px-2 py-0.5 text-[10px] font-semibold text-teal-700">
+                <Mic className="h-3 w-3" />
+                پشتیبانی از پیام صوتی
+              </span>
+            </div>
             <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-              نوع مکتوب، فیلدهای مورد نیاز و روند مکالمه به‌طور خودکار توسط هوش مصنوعی طراحی می‌شود.
+              درخواست خود را تایپ کنید یا با پیام صوتی بگویید؛ نوع مکتوب، فیلدهای مورد نیاز و روند مکالمه به‌طور خودکار طراحی می‌شود.
             </p>
             <p className="text-[10px] text-cyan-600 mt-1 flex items-center gap-1">
               <Zap className="h-3 w-3" /> ۱ اعتبار هوشمند برای هر تحلیل
@@ -264,6 +308,21 @@ export function Discovery() {
           </div>
         )}
 
+        <VoiceRecordingBanner
+          isListening={voice.isListening}
+          duration={voice.duration}
+          transcript={voice.transcript}
+          error={voice.error}
+          confirmLabel="ثبت متن صوتی"
+          confirmIcon="check"
+          onStop={voice.stop}
+          onCancel={() => {
+            voice.cancel();
+            setQuery(voiceBaseQueryRef.current);
+          }}
+          onDismissError={voice.clearError}
+        />
+
         <textarea
           ref={queryRef}
           value={query}
@@ -280,32 +339,61 @@ export function Discovery() {
             composingTimer.current = setTimeout(() => setIsComposing(false), 300);
           }}
           onBlur={() => setIsComposing(false)}
-          placeholder="مثلاً: میخوام از ۱۵ مرداد تا ۲۰ مرداد مرخصی استحقاقی بگیرم..."
+          placeholder="مثلاً: میخوام از ۱۵ مرداد تا ۲۰ مرداد مرخصی استحقاقی بگیرم... (یا دکمه میکروفون را بزنید و بگویید)"
           className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-900 placeholder:text-slate-400 focus-ring resize-none min-h-[100px]"
           dir="rtl"
           style={{ unicodeBidi: 'plaintext' }}
         />
 
-        <button
-          onClick={handleAnalyze}
-          disabled={!query.trim() || isAnalyzing || !canUseAiAssistant}
-          className="mt-3 w-full flex items-center justify-center gap-2 rounded-xl bg-amber-600 text-white py-3 text-sm font-semibold hover:bg-amber-700 transition-colors shadow-lg shadow-amber-500/30 disabled:opacity-50"
-        >
-          {isAnalyzing ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" />
-              {retryCount > 0
-                ? `تلاش مجدد (${retryCount}/۳)...`
-                : 'در حال تحلیل با هوش مصنوعی...'}
-              <span className="text-xs opacity-80">این کار ممکن است طول بکشد، لطفاً صبر کنید.</span>
-            </>
-          ) : (
-            <>
-              <Search className="h-4 w-4" />
-              تحلیل درخواست
-            </>
+        <div className="mt-3 flex items-center gap-2">
+          <VoiceMicButton
+            isListening={voice.isListening}
+            disabled={isAnalyzing || !canUseAiAssistant}
+            highlight={voicePromptHighlight}
+            onClick={handleToggleVoice}
+            title={voice.isListening ? 'توقف ضبط صوتی' : 'ارسال پیام صوتی به دستیار هوشمند'}
+          />
+          {query.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (voice.isListening) voice.cancel();
+                setQuery('');
+                setCachedQuery('');
+                setError('');
+              }}
+              disabled={isAnalyzing}
+              title="حذف کل متن"
+              aria-label="حذف کل متن"
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl glass text-red-500 hover:bg-red-50 hover:text-red-600 transition-colors shadow-glass disabled:opacity-40"
+            >
+              <Trash2 className="h-5 w-5" />
+            </button>
           )}
-        </button>
+          <button
+            onClick={() => {
+              if (voice.isListening) voice.stop();
+              handleAnalyze();
+            }}
+            disabled={!query.trim() || isAnalyzing || !canUseAiAssistant}
+            className="flex-1 flex items-center justify-center gap-2 rounded-xl bg-amber-600 text-white py-3 text-sm font-semibold hover:bg-amber-700 transition-colors shadow-lg shadow-amber-500/30 disabled:opacity-50"
+          >
+            {isAnalyzing ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {retryCount > 0
+                  ? `تلاش مجدد (${retryCount}/۳)...`
+                  : 'در حال تحلیل با هوش مصنوعی...'}
+                <span className="text-xs opacity-80">این کار ممکن است طول بکشد، لطفاً صبر کنید.</span>
+              </>
+            ) : (
+              <>
+                <Search className="h-4 w-4" />
+                تحلیل درخواست
+              </>
+            )}
+          </button>
+        </div>
 
         {/* Error */}
         {error && (
@@ -335,7 +423,9 @@ export function Discovery() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold text-slate-900 truncate">{t.title}</p>
-                        <p className="text-xs text-slate-400 truncate">{t.rawRequest}</p>
+                        <p className="text-[11px] text-sky-600 mt-0.5">
+                          {(t.usageCount ?? 0).toLocaleString('fa-IR')} استفاده
+                        </p>
                       </div>
                     </div>
                     <div className="flex items-center gap-3 mt-2 pr-12 flex-wrap">

@@ -99,6 +99,10 @@ interface AppState {
   /** When true, ChatFlow skips its init reset because we're resuming a saved draft */
   resumingDraft: boolean;
   setResumingDraft: (v: boolean) => void;
+
+  /** When true, Discovery highlights the voice input control on arrival */
+  voicePromptHighlight: boolean;
+  setVoicePromptHighlight: (v: boolean) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -198,4 +202,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   setCachedChatInput: (s) => set({ cachedChatInput: s }),
   resumingDraft: false,
   setResumingDraft: (v) => set({ resumingDraft: v }),
+  voicePromptHighlight: false,
+  setVoicePromptHighlight: (v) => set({ voicePromptHighlight: v }),
 }));

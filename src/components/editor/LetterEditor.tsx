@@ -4,6 +4,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { TextStyleKit } from '@tiptap/extension-text-style';
 import TextAlign from '@tiptap/extension-text-align';
 import Highlight from '@tiptap/extension-highlight';
+import { TableKit } from '@tiptap/extension-table';
 import { Placeholder, CharacterCount } from '@tiptap/extensions';
 import {
   Bold,
@@ -29,9 +30,11 @@ import {
   Maximize2,
   X,
   Check,
+  Table2,
+  Trash2,
 } from 'lucide-react';
 import { persianFonts } from '@/services/pdfExport';
-import { looksLikeHtml, plainTextToHtml, sanitizeLetterHtml } from '@/lib/richtext';
+import { normalizeRichHtml } from '@/lib/richtext';
 
 const FONT_SIZES = ['12px', '14px', '16px', '18px', '20px', '24px', '28px', '32px', '36px'];
 const LINE_HEIGHTS = ['1.5', '1.75', '2', '2.5', '3'];
@@ -56,8 +59,7 @@ const HIGHLIGHT_COLORS = [
 ];
 
 /** Normalizes any stored body (HTML or legacy plain text) into editor HTML. */
-const toEditorHtml = (value: string): string =>
-  looksLikeHtml(value) ? sanitizeLetterHtml(value) : plainTextToHtml(value);
+const toEditorHtml = (value: string): string => normalizeRichHtml(value);
 
 interface TButtonProps {
   active?: boolean;
@@ -171,7 +173,13 @@ export function LetterEditor({
         link: { openOnClick: false, autolink: true },
       }),
       TextStyleKit,
-      TextAlign.configure({ types: ['paragraph', 'heading'], defaultAlignment: 'right' }),
+      TableKit.configure({
+        table: { resizable: false },
+      }),
+      TextAlign.configure({
+        types: ['paragraph', 'heading', 'tableCell', 'tableHeader'],
+        defaultAlignment: 'right',
+      }),
       Highlight.configure({ multicolor: true }),
       CharacterCount,
       Placeholder.configure({ placeholder: 'متن مکتوب را اینجا بنویسید…' }),
@@ -245,6 +253,7 @@ export function LetterEditor({
         orderedList: e.isActive('orderedList'),
         blockquote: e.isActive('blockquote'),
         link: e.isActive('link'),
+        inTable: e.isActive('table'),
         fontFamily: textStyle.fontFamily ?? '',
         fontSize: textStyle.fontSize ?? '',
         lineHeight: textStyle.lineHeight ?? '',
@@ -575,6 +584,27 @@ export function LetterEditor({
           >
             <Minus className="h-4 w-4" />
           </TButton>
+          <TButton
+            title="افزودن جدول"
+            active={t.inTable}
+            onClick={() =>
+              editor
+                .chain()
+                .focus()
+                .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+                .run()
+            }
+          >
+            <Table2 className="h-4 w-4" />
+          </TButton>
+          {t.inTable && (
+            <TButton
+              title="حذف جدول"
+              onClick={() => editor.chain().focus().deleteTable().run()}
+            >
+              <Trash2 className="h-4 w-4 text-red-500" />
+            </TButton>
+          )}
 
           <Divider />
 

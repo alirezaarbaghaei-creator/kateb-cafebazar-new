@@ -12,6 +12,7 @@ import { useAuthStore } from '@/store/authStore';
 import { PLANS, formatToman, type PlanId } from '@/data/plans';
 import type { AdminUserRow, AdminSettings, AdminStats, AdminTemplateRow } from '@/lib/api';
 import { exportToExcel } from '@/lib/excelExport';
+import { renderTemplatePreviewHtml } from '@/lib/richtext';
 
 type Tab = 'stats' | 'users' | 'subs' | 'sms' | 'ai' | 'payments' | 'transactions' | 'templates' | 'database';
 
@@ -1115,8 +1116,14 @@ function TemplatesTab() {
             </div>
             <p className="text-sm font-bold text-slate-800 mb-1">{preview.title}</p>
             <p className="text-xs text-slate-400 mb-4">{preview.raw_request}</p>
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 mb-4">
-              <p className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">{preview.sample_content || 'بدون پیش‌نمایش'}</p>
+            <div className="paper rounded-2xl border border-slate-200/80 p-4 sm:p-5 mb-4 overflow-x-auto">
+              <div
+                className="kateb-letter-body text-xs sm:text-sm text-slate-800 leading-loose font-sans"
+                dir="rtl"
+                dangerouslySetInnerHTML={{
+                  __html: renderTemplatePreviewHtml(preview.sample_content || ''),
+                }}
+              />
             </div>
             {!preview.is_approved && (
               <button onClick={() => { handleApprove(preview.id); setPreview(null); }} className="w-full rounded-xl bg-emerald-600 text-white py-2.5 text-sm font-semibold hover:bg-emerald-700 transition-colors">

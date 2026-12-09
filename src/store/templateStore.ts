@@ -6,6 +6,7 @@ import {
   rateTemplate as svcRate,
   deleteTemplate as svcDelete,
   updateRating as svcUpdateRating,
+  recordTemplateUse as svcRecordUse,
 } from '@/services/templatesService';
 import { useAuthStore } from '@/store/authStore';
 
@@ -16,8 +17,9 @@ interface TemplateState {
   error: string | null;
   loadTemplates: (search?: string) => Promise<void>;
   addTemplate: (t: Omit<SavedTemplate, 'id' | 'createdAt' | 'isApproved'>) => Promise<string | null>;
-  updateRating: (id: string, rating: number) => Promise<void>;
-  rateTemplate: (id: string, rating: number) => Promise<void>;
+  updateRating: (id: string, rating: number) => Promise<boolean>;
+  rateTemplate: (id: string, rating: number) => Promise<boolean>;
+  recordTemplateUse: (id: string) => Promise<void>;
   deleteTemplate: (id: string) => Promise<void>;
   getTemplate: (id: string) => SavedTemplate | undefined;
 }
@@ -49,6 +51,20 @@ export const useTemplateStore = create<TemplateState>((set, get) => ({
   },
 
   rateTemplate: async (id, rating) => {
+    const prev = get().templates;
+    // Optimistic update so the UI responds immediately
+    set((s) => ({
+      templates: s.templates.map((t) => {
+        if (t.id !== id) return t;
+        const hadMyRating = (t.myRating ?? 0) > 0;
+        const prevCount = t.ratingCount || 0;
+        const nextCount = hadMyRating ? prevCount : prevCount + 1;
+        const prevSum = (t.rating || 0) * prevCount - (hadMyRating ? (t.myRating ?? 0) : 0);
+        const nextAvg = nextCount > 0 ? Math.round(((prevSum + rating) / nextCount) * 10) / 10 : rating;
+        return { ...t, rating: nextAvg, ratingCount: nextCount, myRating: rating };
+      }),
+    }));
+
     const result = await svcRate(id, rating);
     if (result) {
       set((s) => ({
@@ -58,7 +74,24 @@ export const useTemplateStore = create<TemplateState>((set, get) => ({
             : t,
         ),
       }));
+      return true;
     }
+    set({ templates: prev });
+    return false;
+  },
+
+  recordTemplateUse: async (id) => {
+    set((s) => ({
+      templates: s.templates.map((t) =>
+        t.id === id ? { ...t, usageCount: (t.usageCount ?? 0) + 1 } : t,
+      ),
+    }));
+    const updatedCount = await svcRecordUse(id);
+    set((s) => ({
+      templates: s.templates.map((t) =>
+        t.id === id ? { ...t, usageCount: Math.max(t.usageCount ?? 0, updatedCount) } : t,
+      ),
+    }));
   },
 
   deleteTemplate: async (id) => {
@@ -81,7 +114,9 @@ export const useTemplateStore = create<TemplateState>((set, get) => ({
             : t,
         ),
       }));
+      return true;
     }
+    return false;
   },
 
   getTemplate: (id) => get().templates.find((t) => t.id === id),

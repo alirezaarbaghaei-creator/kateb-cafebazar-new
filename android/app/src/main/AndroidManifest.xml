@@ -65,28 +65,14 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
-        <!-- OTP autofill: reads the code out of the SMS notification.
-
-             BIND_NOTIFICATION_LISTENER_SERVICE is what tells the system this is a
-             notification listener, and that permission is held by the OS rather
-             than by this app, so requiring it here binds nobody but the system.
-             exported="false" on top of that is belt-and-braces: only the system
-             can start it, never another app. -->
-        <service
-            android:name=".plugins.OtpNotificationListener"
-            android:exported="false"
-            android:label="تشخیص خودکار کد تأیید"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
 
     </application>
 
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Voice messages in the smart assistant (Web Speech API / microphone) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- FIX (pay): CafeBazaar in-app billing REQUIRES this permission. Without it the
          system refuses to bind our process to Bazaar's billing service, so

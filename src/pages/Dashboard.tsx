@@ -20,6 +20,8 @@ import {
   FileSignature,
   FileCheck,
   Handshake,
+  Mic,
+  Star,
 } from 'lucide-react';
 import { PLANS } from '@/data/plans';
 import { useAppStore } from '@/store/appStore';
@@ -27,8 +29,9 @@ import { useArchiveStore } from '@/store/archiveStore';
 import { useProfileStore } from '@/store/profileStore';
 import { useAuthStore } from '@/store/authStore';
 import { usePlanStore } from '@/store/planStore';
+import { useTemplateStore } from '@/store/templateStore';
 import { categoryLabels, categoryColors } from '@/data/templates';
-import type { LetterCategory } from '@/types';
+import type { LetterCategory, LetterType, SavedTemplate } from '@/types';
 
 const templateCategories: { id: LetterCategory; icon: typeof FileText }[] = [
   { id: 'administrative', icon: Briefcase },
@@ -52,19 +55,21 @@ const fadeUp = {
   }),
 };
 
-const steps = [
-  { title: 'کشف یا انتخاب قالب', desc: 'نوع مکتوب را هوشمندانه پیدا کنید' },
-  { title: 'پاسخ به پرسش‌ها', desc: 'اطلاعات مورد نیاز را وارد کنید' },
-  { title: 'دریافت مکتوب', desc: 'متن نهایی را ویرایش و ذخیره کنید' },
-];
-
 export function Dashboard() {
   const setPage = useAppStore((s) => s.setPage);
   const setEditingLetterId = useAppStore((s) => s.setEditingLetterId);
   const setGeneratedContent = useAppStore((s) => s.setGeneratedContent);
+  const setActiveLetterType = useAppStore((s) => s.setActiveLetterType);
+  const setDiscoveredLetter = useAppStore((s) => s.setDiscoveredLetter);
+  const setIncludeOptional = useAppStore((s) => s.setIncludeOptional);
+  const setUseProfileForLetter = useAppStore((s) => s.setUseProfileForLetter);
+  const setSourceTemplateId = useAppStore((s) => s.setSourceTemplateId);
+  const resetChat = useAppStore((s) => s.resetChat);
+  const resetFieldValues = useAppStore((s) => s.resetFieldValues);
   const letters = useArchiveStore((s) => s.letters);
   const profiles = useProfileStore((s) => s.profiles);
   const defaultProfile = profiles.find((p) => p.isDefault) ?? profiles[0];
+  const templates = useTemplateStore((s) => s.templates);
 
   const user = useAuthStore((s) => s.user);
   const userFullName = user?.full_name || '';
@@ -72,6 +77,9 @@ export function Dashboard() {
   const expiresAt = usePlanStore((s) => s.expiresAt);
   const aiAssistantUsage = usePlanStore((s) => s.aiAssistantUsage);
   const templateUsage = usePlanStore((s) => s.templateUsage);
+  const canUseTemplate = usePlanStore((s) => s.canUseTemplate());
+  const openUpgradeModal = usePlanStore((s) => s.openUpgradeModal);
+  const incrementTemplate = usePlanStore((s) => s.incrementTemplate);
   const getAiAssistantLimit = usePlanStore((s) => s.getAiAssistantLimit);
   const getTemplateLimit = usePlanStore((s) => s.getTemplateLimit);
   const currentPlan = PLANS.find((p) => p.id === planType);
@@ -84,6 +92,44 @@ export function Dashboard() {
       : 'کاتب شما';
 
   const recentLetters = letters.slice(0, 3);
+  const mostUsedTemplates = [...templates]
+    .sort((a, b) => {
+      const usageDiff = (b.usageCount ?? 0) - (a.usageCount ?? 0);
+      if (usageDiff !== 0) return usageDiff;
+      const ratingDiff = (b.rating ?? 0) - (a.rating ?? 0);
+      if (ratingDiff !== 0) return ratingDiff;
+      return b.createdAt - a.createdAt;
+    })
+    .slice(0, 4);
+
+  const handleQuickUseTemplate = async (template: SavedTemplate) => {
+    if (!canUseTemplate) {
+      openUpgradeModal('no-template-credits');
+      return;
+    }
+    if (user?.id) {
+      await incrementTemplate(user.id);
+    }
+    const letterType: LetterType = { ...template.letterType, id: crypto.randomUUID() };
+    const useProfile = (letterType.needsProfile ?? true) && Boolean(defaultProfile);
+    setSourceTemplateId(template.id);
+    setActiveLetterType(letterType);
+    setUseProfileForLetter(useProfile);
+    setDiscoveredLetter({
+      letterType,
+      title: `${letterType.title} - ${new Date().toLocaleDateString('fa-IR')}`,
+      category: letterType.category,
+      requiredFields: letterType.fields.filter((f) => f.required),
+      optionalFields: letterType.fields.filter((f) => f.optional),
+      confidence: 1,
+      rawRequest: template.rawRequest,
+      needsProfile: useProfile,
+    });
+    setIncludeOptional(true);
+    resetChat();
+    resetFieldValues();
+    setPage('chat');
+  };
 
   const stats = [
     { label: 'مکتوب‌های ساخته‌شده', value: letters.length, icon: FileText, color: 'from-sky-400 to-sky-600', bg: 'bg-sky-50', text: 'text-sky-600' },
@@ -124,9 +170,15 @@ export function Dashboard() {
               <Plus className="h-7 w-7" />
             </div>
             <div className="flex-1 text-right">
-              <p className="text-sm font-bold text-white">شروع مکتوب جدید</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <p className="text-sm font-bold text-white">شروع مکتوب جدید</p>
+                <span className="inline-flex items-center gap-1 rounded-full bg-teal-400/20 border border-teal-300/30 px-2 py-0.5 text-[10px] font-semibold text-teal-200">
+                  <Mic className="h-3 w-3" />
+                  پشتیبانی از پیام صوتی
+                </span>
+              </div>
               <p className="text-xs text-teal-200 mt-0.5">
-                با کشف هوشمند، نوع مکتوب خود را پیدا کنید
+                با کشف هوشمند، تایپ کنید یا با پیام صوتی نوع مکتوب خود را پیدا کنید
               </p>
             </div>
             <ArrowLeft className="h-5 w-5 text-teal-300 transition-transform group-hover:-translate-x-1 shrink-0" />
@@ -134,65 +186,95 @@ export function Dashboard() {
         </div>
       </motion.div>
 
-      {/* Steps + templates */}
+      {/* Most used templates */}
+      {mostUsedTemplates.length > 0 && (
+        <motion.div
+          custom={0}
+          variants={fadeUp}
+          initial="hidden"
+          animate="show"
+          className="glass rounded-2xl p-5 shadow-glass"
+        >
+          <div className="mb-3.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <TrendingUp className="h-4 w-4 text-amber-500" />
+              <h3 className="text-sm font-bold text-slate-900">پراستفاده‌ترین قالب‌ها</h3>
+            </div>
+            <button
+              onClick={() => setPage('templates')}
+              className="flex items-center gap-0.5 text-xs font-medium text-sky-600 hover:text-sky-700"
+            >
+              مشاهده همه
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {mostUsedTemplates.map((tpl) => (
+              <button
+                key={tpl.id}
+                onClick={() => handleQuickUseTemplate(tpl)}
+                className="group flex items-center gap-3 rounded-xl border border-slate-100 bg-white p-3 text-right transition-all hover:border-sky-200 hover:shadow-md"
+              >
+                <div
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br ${categoryColors[tpl.letterType.category]} text-white shadow-sm transition-transform group-hover:scale-105`}
+                >
+                  <FileText className="h-5 w-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-bold text-slate-800 truncate">{tpl.title}</p>
+                  <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-500 flex-wrap">
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                      {categoryLabels[tpl.letterType.category]}
+                    </span>
+                    <span className="flex items-center gap-0.5 text-sky-700 font-medium">
+                      <Users className="h-3 w-3" />
+                      {(tpl.usageCount ?? 0).toLocaleString('fa-IR')} استفاده
+                    </span>
+                    {tpl.ratingCount > 0 && (
+                      <span className="flex items-center gap-0.5 text-amber-600 font-medium">
+                        <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                        {tpl.rating.toLocaleString('fa-IR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <ChevronLeft className="h-4 w-4 text-slate-300 group-hover:text-sky-500 shrink-0 transition-colors" />
+              </button>
+            ))}
+          </div>
+        </motion.div>
+      )}
+
+      {/* Template categories */}
       <motion.div
-        custom={0}
+        custom={1}
         variants={fadeUp}
         initial="hidden"
         animate="show"
         className="glass rounded-2xl p-5 shadow-glass"
       >
-        <h3 className="text-base font-bold text-slate-900 mb-1">چطور مکتوب بسازیم؟</h3>
-        <p className="text-xs text-slate-500 mb-4">
-          در ۳ مرحله ساده مکتوب خود را بسازید، یا از قالب‌های آماده زیر استفاده کنید.
-        </p>
-
-        {/* Steps */}
-        <div className="grid grid-cols-3 gap-2 sm:gap-3">
-          {steps.map((step, i) => (
-            <div
-              key={i}
-              className="relative rounded-xl bg-slate-50/80 p-3 text-center"
-            >
-              <div className="mx-auto mb-2 flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-sky-500 to-sky-700 text-white text-xs font-bold">
-                {(i + 1).toLocaleString('fa-IR')}
-              </div>
-              <p className="text-[11px] font-bold text-slate-800 leading-tight">{step.title}</p>
-              <p className="mt-1 text-[10px] text-slate-400 leading-tight">{step.desc}</p>
-              {i < steps.length - 1 && (
-                <div className="absolute -left-1.5 top-1/2 hidden -translate-y-1/2 text-slate-300 sm:block">
-                  <ChevronLeft className="h-4 w-4" />
-                </div>
-              )}
-            </div>
-          ))}
+        <div className="mb-3 flex items-center gap-1.5">
+          <LayoutGrid className="h-4 w-4 text-sky-500" />
+          <h4 className="text-sm font-bold text-slate-900">دسته‌بندی قالب‌ها</h4>
         </div>
-
-        {/* Template categories */}
-        <div className="mt-5 border-t border-slate-100 pt-4">
-          <div className="mb-3 flex items-center gap-1.5">
-            <LayoutGrid className="h-4 w-4 text-sky-500" />
-            <h4 className="text-sm font-bold text-slate-900">دسته‌بندی قالب‌ها</h4>
-          </div>
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-            {templateCategories.map((cat) => {
-              const Icon = cat.icon;
-              return (
-                <button
-                  key={cat.id}
-                  onClick={() => setPage('templates')}
-                  className="group flex flex-col items-center gap-2 rounded-xl border border-slate-100 bg-white p-3 text-center transition-all hover:border-sky-200 hover:shadow-md"
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+          {templateCategories.map((cat) => {
+            const Icon = cat.icon;
+            return (
+              <button
+                key={cat.id}
+                onClick={() => setPage('templates')}
+                className="group flex flex-col items-center gap-2 rounded-xl border border-slate-100 bg-white p-3 text-center transition-all hover:border-sky-200 hover:shadow-md"
+              >
+                <div
+                  className={`flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br ${categoryColors[cat.id]} text-white shadow-sm transition-transform group-hover:scale-105`}
                 >
-                  <div
-                    className={`flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br ${categoryColors[cat.id]} text-white shadow-sm transition-transform group-hover:scale-105`}
-                  >
-                    <Icon className="h-5 w-5" />
-                  </div>
-                  <p className="text-xs font-semibold text-slate-700">{categoryLabels[cat.id]}</p>
-                </button>
-              );
-            })}
-          </div>
+                  <Icon className="h-5 w-5" />
+                </div>
+                <p className="text-xs font-semibold text-slate-700">{categoryLabels[cat.id]}</p>
+              </button>
+            );
+          })}
         </div>
       </motion.div>
 

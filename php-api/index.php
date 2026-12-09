@@ -201,6 +201,7 @@ function init_tables(): void {
             rating_count INT DEFAULT 0,
             creator_name TEXT DEFAULT '',
             is_approved TINYINT(1) DEFAULT 0,
+            usage_count INT DEFAULT 0,
             sample_content LONGTEXT,
             source_template_id CHAR(36) NULL,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -1010,8 +1011,9 @@ try {
         $stmt = db()->prepare($sql);
         $stmt->execute($vals);
         $templates = $stmt->fetchAll();
-        // Fetch ratings
+        // Fetch ratings & legacy reuse counts
         $ratingsMap = [];
+        $reuseMap = [];
         if (count($templates) > 0) {
             $ids = array_column($templates, 'id');
             $placeholders = implode(',', array_fill(0, count($ids), '?'));
@@ -1023,24 +1025,51 @@ try {
                 $ratingsMap[$r['template_id']]['count']++;
                 if ($r['user_id'] === $uid) $ratingsMap[$r['template_id']]['my'] = (int)$r['rating'];
             }
+            $stmt2 = db()->prepare("SELECT source_template_id, COUNT(*) AS cnt FROM templates WHERE source_template_id IN ($placeholders) GROUP BY source_template_id");
+            $stmt2->execute($ids);
+            foreach ($stmt2->fetchAll() as $u) {
+                $reuseMap[$u['source_template_id']] = (int)$u['cnt'];
+            }
         }
         $enriched = [];
         foreach ($templates as $t) {
             $rm = $ratingsMap[$t['id']] ?? ['sum' => 0, 'count' => 0, 'my' => 0];
             $t['letter_type'] = j_decode($t['letter_type'], []);
-            $t['rating'] = $rm['count'] > 0 ? round($rm['sum'] / $rm['count'], 1) : 0;
-            $t['rating_count'] = $rm['count'];
+            $t['rating'] = $rm['count'] > 0 ? round($rm['sum'] / $rm['count'], 1) : (float)($t['rating'] ?? 0);
+            $t['rating_count'] = $rm['count'] > 0 ? $rm['count'] : (int)($t['rating_count'] ?? 0);
             $t['my_rating'] = $rm['my'];
+            $t['usage_count'] = max((int)($t['usage_count'] ?? 0), (int)($reuseMap[$t['id']] ?? 0));
             $enriched[] = $t;
         }
         json_out(['data' => $enriched, 'total' => count($enriched)]);
     }
     if ($act === 'templates_create') {
+        $sourceId = trim((string)($b['source_template_id'] ?? ''));
+        if ($sourceId !== '') {
+            // Template was reused — increment usage count instead of creating a duplicate pending approval
+            try {
+                db()->prepare("UPDATE templates SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ?")->execute([$sourceId]);
+            } catch (Throwable $e) { /* column may not exist on older DB */ }
+            json_out(['data' => ['id' => $sourceId, 'reused' => true]]);
+        }
         $id = gen_uuid();
         $creatorName = $user['full_name'] ?? '';
-        db()->prepare("INSERT INTO templates (id, user_id, letter_type, title, raw_request, rating, rating_count, creator_name, sample_content, source_template_id, is_approved) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, 0)")
-            ->execute([$id, $uid, j_encode($b['letter_type'] ?? []), $b['title'] ?? '', $b['raw_request'] ?? '', $creatorName, $b['sample_content'] ?? '', $b['source_template_id'] ?? null]);
+        db()->prepare("INSERT INTO templates (id, user_id, letter_type, title, raw_request, rating, rating_count, creator_name, sample_content, source_template_id, is_approved) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, 0)")
+            ->execute([$id, $uid, j_encode($b['letter_type'] ?? []), $b['title'] ?? '', $b['raw_request'] ?? '', $creatorName, $b['sample_content'] ?? '']);
         json_out(['data' => ['id' => $id]]);
+    }
+    if ($act === 'templates_use') {
+        $templateId = trim((string)($b['template_id'] ?? ''));
+        if (!$templateId) json_error('Invalid input', 400);
+        try {
+            db()->prepare("UPDATE templates SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ?")->execute([$templateId]);
+            $stmt = db()->prepare("SELECT COALESCE(usage_count, 0) FROM templates WHERE id = ? LIMIT 1");
+            $stmt->execute([$templateId]);
+            $count = (int)$stmt->fetchColumn();
+            json_out(['data' => ['usage_count' => $count]]);
+        } catch (Throwable $e) {
+            json_out(['data' => ['usage_count' => 1]]);
+        }
     }
     if ($act === 'templates_rate' || $act === 'templates_update_rating') {
         $templateId = (string)($b['template_id'] ?? '');
@@ -1060,6 +1089,7 @@ try {
         $all = $stmt->fetchAll();
         $rc = count($all);
         $avg = $rc > 0 ? round(array_sum(array_column($all, 'rating')) / $rc, 1) : 0;
+        db()->prepare("UPDATE templates SET rating = ?, rating_count = ? WHERE id = ?")->execute([$avg, $rc, $templateId]);
         json_out(['data' => ['avg' => $avg, 'count' => $rc, 'my_rating' => $rating]]);
     }
     if ($act === 'templates_delete') {

@@ -222,6 +222,65 @@
   text-decoration: underline;
 }
 
+.kateb-letter-body table,
+.kateb-editor-content table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85em 0;
+  font-size: 0.92em;
+  direction: rtl;
+  table-layout: auto;
+}
+
+.kateb-letter-body th,
+.kateb-letter-body td,
+.kateb-editor-content th,
+.kateb-editor-content td {
+  border: 1px solid #cbd5e1;
+  padding: 0.5em 0.7em;
+  text-align: right;
+  vertical-align: top;
+}
+
+.kateb-letter-body th,
+.kateb-editor-content th {
+  background-color: #f1f5f9;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.kateb-letter-body tr:nth-child(even) td,
+.kateb-editor-content tr:nth-child(even) td {
+  background-color: #f8fafc;
+}
+
+.kateb-editor-content .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(99, 102, 241, 0.12);
+  pointer-events: none;
+}
+
+.kateb-editor-content td,
+.kateb-editor-content th {
+  position: relative;
+}
+
+.kateb-field-placeholder {
+  display: inline-block;
+  border-radius: 0.4rem;
+  background-color: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+  padding: 0.05em 0.45em;
+  margin: 0 0.15em;
+  font-size: 0.88em;
+  font-weight: 600;
+  line-height: 1.5;
+  vertical-align: baseline;
+}
+
 /* Editor surface */
 .kateb-editor-content {
   outline: none;
