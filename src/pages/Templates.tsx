@@ -23,6 +23,7 @@ import { usePlanStore } from '@/store/planStore';
 import { useProfileStore } from '@/store/profileStore';
 import { categoryLabels, categoryColors } from '@/data/templates';
 import { renderTemplatePreviewHtml } from '@/lib/richtext';
+import { KatebLoader } from '@/components/KatebLoader';
 import type { SavedTemplate, LetterType, LetterCategory, Profile } from '@/types';
 
 export function Templates() {
@@ -254,9 +255,7 @@ export function Templates() {
           </button>
         </motion.div>
       ) : loading ? (
-        <div className="flex items-center justify-center py-12">
-          <div className="h-6 w-6 rounded-full border-2 border-slate-300 border-t-sky-500 animate-spin" />
-        </div>
+        <KatebLoader title="در حال بارگذاری قالب‌ها" subtitle="قالب‌های آماده کاتب در حال دریافت هستند..." />
       ) : filteredTemplates.length > 0 ? (
         <div className="space-y-3">
           <div className="flex items-center justify-between">

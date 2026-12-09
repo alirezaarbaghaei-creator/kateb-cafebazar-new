@@ -433,32 +433,56 @@ function create_session(string $userId, string $phone): string {
 }
 
 // ─── SMS ──────────────────────────────────────────────────────
-function send_sms(string $phone, string $code): bool {
+function send_pattern_sms(string $phone, string $patternCode, array $attributes = [], ?string $lineOverride = null): array {
     $s = get_settings();
-    if (!$s['sms_api_key'] || !$s['sms_pattern_code']) return false;
+    $apiKey = trim((string)($s['sms_api_key'] ?? ''));
+    $lineNumber = trim((string)($lineOverride !== null && $lineOverride !== '' ? $lineOverride : ($s['sms_line_number'] ?? '')));
+    if (!$apiKey) {
+        return ['ok' => false, 'http_code' => 0, 'error' => 'کلید API پیامک تنظیم نشده است'];
+    }
+    if (!trim($patternCode)) {
+        return ['ok' => false, 'http_code' => 0, 'error' => 'کد پترن وارد نشده است'];
+    }
     $payload = json_encode([
-        'code' => $s['sms_pattern_code'],
-        'attributes' => ['code' => $code],
+        'code' => trim($patternCode),
+        'attributes' => count($attributes) > 0 ? $attributes : new stdClass(),
         'recipient' => $phone,
-        'line_number' => $s['sms_line_number'],
+        'line_number' => $lineNumber,
         'number_format' => 'english',
-    ]);
+    ], JSON_UNESCAPED_UNICODE);
     $ch = curl_init('https://api.iranpayamak.com/ws/v1/sms/pattern');
     curl_setopt_array($ch, [
         CURLOPT_POST => true,
         CURLOPT_POSTFIELDS => $payload,
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 10,
+        CURLOPT_TIMEOUT => 12,
         CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
         CURLOPT_HTTPHEADER => [
             'Content-Type: application/json',
-            'Api-Key: ' . $s['sms_api_key'],
+            'Api-Key: ' . $apiKey,
         ],
     ]);
-    curl_exec($ch);
-    $ok = curl_getinfo($ch, CURLINFO_HTTP_CODE) < 400;
+    $resp = curl_exec($ch);
+    $curlErr = curl_error($ch);
+    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
-    return $ok;
+    if ($resp === false) {
+        return ['ok' => false, 'http_code' => 0, 'error' => $curlErr ?: 'خطای ارتباط با سرویس پیامک'];
+    }
+    $ok = $httpCode >= 200 && $httpCode < 400;
+    if (!$ok) {
+        $decoded = json_decode((string)$resp, true);
+        $errMsg = is_array($decoded) ? ($decoded['message'] ?? $decoded['error'] ?? "HTTP $httpCode") : "HTTP $httpCode";
+        return ['ok' => false, 'http_code' => $httpCode, 'error' => (string)$errMsg];
+    }
+    return ['ok' => true, 'http_code' => $httpCode, 'error' => ''];
+}
+
+function send_sms(string $phone, string $code): bool {
+    $s = get_settings();
+    if (!$s['sms_api_key'] || !$s['sms_pattern_code']) return false;
+    $res = send_pattern_sms($phone, (string)$s['sms_pattern_code'], ['code' => $code]);
+    return (bool)$res['ok'];
 }
 
 // ─── JSON field helpers ───────────────────────────────────────
@@ -1530,6 +1554,97 @@ try {
         $vals[] = 1;
         db()->prepare("UPDATE kateb_settings SET " . implode(', ', $fields) . " WHERE id = ?")->execute($vals);
         json_out(['success' => true]);
+    }
+    if ($act === 'admin_send_pattern_sms') {
+        $patternCode = trim((string)($b['pattern_code'] ?? ''));
+        if (!$patternCode) json_error('کد پترن الزامی است', 400);
+
+        $rawAttrs = is_array($b['attributes'] ?? null) ? $b['attributes'] : [];
+        $lineOverride = isset($b['line_number']) ? trim((string)$b['line_number']) : null;
+        $targetMode = trim((string)($b['target_mode'] ?? 'selected'));
+
+        $recipients = []; // list of ['phone' => string, 'name' => string]
+        $seenPhones = [];
+
+        $addRecipient = function (string $phone, string $name = '') use (&$recipients, &$seenPhones) {
+            $clean = preg_replace('/\D+/', '', $phone);
+            if (!preg_match('/^09\d{9}$/', $clean)) return;
+            if (isset($seenPhones[$clean])) return;
+            $seenPhones[$clean] = true;
+            $recipients[] = ['phone' => $clean, 'name' => trim($name) ?: 'کاربر گرامی'];
+        };
+
+        if ($targetMode === 'all') {
+            $stmt = db()->query("SELECT phone, full_name FROM kateb_users WHERE phone IS NOT NULL AND phone != '' ORDER BY created_at DESC");
+            foreach ($stmt->fetchAll() as $row) {
+                $addRecipient((string)$row['phone'], (string)($row['full_name'] ?? ''));
+            }
+        } elseif ($targetMode === 'plan') {
+            $planType = trim((string)($b['plan_type'] ?? 'free'));
+            $stmt = db()->prepare("SELECT phone, full_name FROM kateb_users WHERE COALESCE(plan_type, 'free') = ? AND phone IS NOT NULL AND phone != ''");
+            $stmt->execute([$planType]);
+            foreach ($stmt->fetchAll() as $row) {
+                $addRecipient((string)$row['phone'], (string)($row['full_name'] ?? ''));
+            }
+        } elseif ($targetMode === 'selected') {
+            $userIds = is_array($b['user_ids'] ?? null) ? array_values(array_filter(array_map('strval', $b['user_ids']))) : [];
+            if (count($userIds) > 0) {
+                $ph = implode(',', array_fill(0, count($userIds), '?'));
+                $stmt = db()->prepare("SELECT phone, full_name FROM kateb_users WHERE id IN ($ph)");
+                $stmt->execute($userIds);
+                foreach ($stmt->fetchAll() as $row) {
+                    $addRecipient((string)$row['phone'], (string)($row['full_name'] ?? ''));
+                }
+            }
+        } elseif ($targetMode === 'custom') {
+            $phones = is_array($b['phones'] ?? null) ? $b['phones'] : [];
+            foreach ($phones as $p) {
+                $addRecipient((string)$p, 'کاربر گرامی');
+            }
+        } else {
+            json_error('حالت انتخاب گیرندگان نامعتبر است', 400);
+        }
+
+        if (count($recipients) === 0) {
+            json_error('هیچ شماره موبایل معتبری برای ارسال یافت نشد', 400);
+        }
+
+        @set_time_limit(0);
+        $sent = 0;
+        $failed = 0;
+        $errors = [];
+
+        foreach ($recipients as $rcpt) {
+            $resolvedAttrs = [];
+            foreach ($rawAttrs as $k => $v) {
+                $key = trim((string)$k);
+                if ($key === '') continue;
+                $val = str_replace(
+                    ['{name}', '{phone}'],
+                    [$rcpt['name'], $rcpt['phone']],
+                    (string)$v
+                );
+                $resolvedAttrs[$key] = $val;
+            }
+            $res = send_pattern_sms($rcpt['phone'], $patternCode, $resolvedAttrs, $lineOverride);
+            if ($res['ok']) {
+                $sent++;
+            } else {
+                $failed++;
+                if (count($errors) < 20) {
+                    $errors[] = ['phone' => $rcpt['phone'], 'error' => $res['error']];
+                }
+            }
+        }
+
+        json_out([
+            'data' => [
+                'total' => count($recipients),
+                'sent' => $sent,
+                'failed' => $failed,
+                'errors' => $errors,
+            ],
+        ]);
     }
     if ($act === 'admin_stats') {
         $pdo = db();

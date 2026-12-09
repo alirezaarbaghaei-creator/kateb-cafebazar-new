@@ -322,6 +322,28 @@ export async function adminSettingsUpdate(patch: Partial<AdminSettings>): Promis
   await apiCall('admin_settings_update', patch);
 }
 
+export interface AdminBulkSmsPayload {
+  pattern_code: string;
+  attributes: Record<string, string>;
+  line_number?: string;
+  target_mode: 'all' | 'selected' | 'plan' | 'custom';
+  user_ids?: string[];
+  plan_type?: 'free' | 'basic' | 'pro';
+  phones?: string[];
+}
+
+export interface AdminBulkSmsResult {
+  total: number;
+  sent: number;
+  failed: number;
+  errors: { phone: string; error: string }[];
+}
+
+export async function adminSendPatternSms(payload: AdminBulkSmsPayload): Promise<AdminBulkSmsResult> {
+  const d = await apiCall('admin_send_pattern_sms', payload as unknown as Record<string, unknown>);
+  return (d.data ?? d) as AdminBulkSmsResult;
+}
+
 export async function aiTestApi(): Promise<{ success: boolean; message: string; response?: string }> {
   try {
     const data = await apiCall('ai_test');

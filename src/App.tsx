@@ -20,6 +20,7 @@ import { PaymentCallback } from '@/pages/PaymentCallback';
 import { PaymentResult } from '@/pages/PaymentResult';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { UpgradeModal } from '@/components/UpgradeModal';
+import { KatebLoader } from '@/components/KatebLoader';
 import { useAppStore } from '@/store/appStore';
 import { useAuthStore } from '@/store/authStore';
 import { useDraftsStore } from '@/store/draftsStore';
@@ -159,11 +160,7 @@ function AppShell() {
   }
 
   if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-surface">
-        <div className="h-8 w-8 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin" />
-      </div>
-    );
+    return <KatebLoader fullScreen title="کاتب" subtitle="دستیار هوشمند نگارش مکتوب" />;
   }
 
   if (!session) {

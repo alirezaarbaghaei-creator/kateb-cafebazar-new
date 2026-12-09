@@ -4,7 +4,7 @@ import {
   Users, Settings, BarChart3, MessageSquare, Cpu, Trash2, Plus, Shield,
   CheckCircle2, AlertCircle, Loader2, Search, Edit2, X, Save, Phone, KeyRound,
   CreditCard, FileText, Star, Eye, Database, Crown, Zap, Gift, Receipt, Download,
-  LogOut,
+  LogOut, Send, Check,
 } from 'lucide-react';
 import * as api from '@/lib/api';
 import { getStoredApiUrl, setApiUrl } from '@/lib/api';
@@ -110,7 +110,7 @@ export function AdminPage() {
           {tab === 'users' && <UsersTab users={users} onReload={loadUsers} />}
           {tab === 'subs' && <SubsTab />}
           {tab === 'transactions' && <TransactionsTab />}
-          {tab === 'sms' && settings && <SmsTab settings={settings} onSave={loadSettings} />}
+          {tab === 'sms' && settings && <SmsTab settings={settings} users={users} onSave={loadSettings} />}
           {tab === 'ai' && settings && <AiTab settings={settings} onSave={loadSettings} />}
           {tab === 'payments' && settings && <PaymentsTab settings={settings} onSave={loadSettings} />}
           {tab === 'templates' && <TemplatesTab />}
@@ -842,13 +842,93 @@ function PaymentsTab({ settings, onSave }: { settings: AdminSettings; onSave: ()
   );
 }
 
-// ─── SMS Settings Tab ──────────────────────────────────────────
-function SmsTab({ settings, onSave }: { settings: AdminSettings; onSave: () => Promise<void> }) {
+// ─── SMS Settings & Bulk Pattern SMS Tab ───────────────────────
+function SmsTab({
+  settings,
+  users,
+  onSave,
+}: {
+  settings: AdminSettings;
+  users: AdminUserRow[];
+  onSave: () => Promise<void>;
+}) {
+  // Settings state
   const [apiKey, setApiKey] = useState(settings.sms_api_key);
   const [pattern, setPattern] = useState(settings.sms_pattern_code);
   const [line, setLine] = useState(settings.sms_line_number);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState('');
+
+  // Bulk pattern SMS state
+  const [customPattern, setCustomPattern] = useState('');
+  const [customLine, setCustomLine] = useState('');
+  const [attrs, setAttrs] = useState<{ id: string; key: string; value: string }[]>([
+    { id: 'attr-1', key: 'name', value: '{name}' },
+  ]);
+  const [targetMode, setTargetMode] = useState<'all' | 'selected' | 'plan' | 'custom'>('selected');
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [planFilter, setPlanFilter] = useState<'free' | 'basic' | 'pro'>('free');
+  const [customPhonesText, setCustomPhonesText] = useState('');
+  const [confirmSend, setConfirmSend] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState('');
+  const [sendResult, setSendResult] = useState<api.AdminBulkSmsResult | null>(null);
+
+  const validUsers = users.filter((u) => /^09\d{9}$/.test((u.phone || '').replace(/\D/g, '')));
+  const filteredUsers = validUsers.filter((u) => {
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (u.full_name || '').toLowerCase().includes(q) || (u.phone || '').includes(q);
+  });
+
+  const parsedCustomPhones = Array.from(
+    new Set(
+      customPhonesText
+        .split(/[\n,،;\s]+/)
+        .map((p) => p.replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/\D/g, ''))
+        .filter((p) => /^09\d{9}$/.test(p)),
+    ),
+  );
+
+  const planUsersCount = validUsers.filter((u) => ((u as any).plan_type ?? 'free') === planFilter).length;
+
+  const recipientCount =
+    targetMode === 'all'
+      ? validUsers.length
+      : targetMode === 'selected'
+        ? selectedUserIds.length
+        : targetMode === 'plan'
+          ? planUsersCount
+          : parsedCustomPhones.length;
+
+  const toggleUser = (id: string) => {
+    setSelectedUserIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const selectAllFiltered = () => {
+    const ids = filteredUsers.map((u) => u.id);
+    const allSelected = ids.length > 0 && ids.every((id) => selectedUserIds.includes(id));
+    if (allSelected) {
+      setSelectedUserIds((prev) => prev.filter((id) => !ids.includes(id)));
+    } else {
+      setSelectedUserIds((prev) => Array.from(new Set([...prev, ...ids])));
+    }
+  };
+
+  const addAttrRow = () => {
+    setAttrs((prev) => [...prev, { id: `attr-${Date.now()}-${prev.length}`, key: '', value: '' }]);
+  };
+
+  const updateAttrRow = (id: string, field: 'key' | 'value', val: string) => {
+    setAttrs((prev) => prev.map((row) => (row.id === id ? { ...row, [field]: val } : row)));
+  };
+
+  const removeAttrRow = (id: string) => {
+    setAttrs((prev) => prev.filter((row) => row.id !== id));
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -865,29 +945,375 @@ function SmsTab({ settings, onSave }: { settings: AdminSettings; onSave: () => P
     }
   };
 
+  const executeBulkSend = async () => {
+    setConfirmSend(false);
+    setSendError('');
+    setSendResult(null);
+
+    if (!customPattern.trim()) {
+      setSendError('لطفاً کد پترن دلخواه را وارد کنید.');
+      return;
+    }
+    if (recipientCount === 0 && targetMode !== 'plan') {
+      setSendError('حداقل یک گیرنده معتبر انتخاب کنید.');
+      return;
+    }
+
+    const attributes: Record<string, string> = {};
+    for (const row of attrs) {
+      if (row.key.trim()) {
+        attributes[row.key.trim()] = row.value;
+      }
+    }
+
+    setSending(true);
+    try {
+      const result = await api.adminSendPatternSms({
+        pattern_code: customPattern.trim(),
+        attributes,
+        line_number: customLine.trim() || undefined,
+        target_mode: targetMode,
+        user_ids: targetMode === 'selected' ? selectedUserIds : undefined,
+        plan_type: targetMode === 'plan' ? planFilter : undefined,
+        phones: targetMode === 'custom' ? parsedCustomPhones : undefined,
+      });
+      setSendResult(result);
+      setToast(`ارسال گروهی انجام شد (${result.sent.toLocaleString('fa-IR')} موفق)`);
+      setTimeout(() => setToast(''), 4000);
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'خطا در ارسال گروهی پیامک');
+    } finally {
+      setSending(false);
+    }
+  };
+
   return (
-    <form onSubmit={handleSave} className="space-y-4 max-w-lg">
-      <SettingsCard title="تنظیمات پنل پیامک (ایران‌پیامک / فراز)">
-        <Field label="API Key" icon={KeyRound}>
-          <input type="text" value={apiKey} onChange={(e) => setApiKey(e.target.value)} dir="ltr"
-            className="w-full bg-transparent py-3 pr-11 pl-4 text-sm text-slate-900 focus:outline-none text-left font-mono" />
-        </Field>
-        <Field label="کد الگو (Pattern Code)" icon={BarChart3}>
-          <input type="text" value={pattern} onChange={(e) => setPattern(e.target.value)} dir="ltr"
-            className="w-full bg-transparent py-3 pr-11 pl-4 text-sm text-slate-900 focus:outline-none text-left font-mono" />
-        </Field>
-        <Field label="شماره خط فرستنده" icon={Phone}>
-          <input type="text" value={line} onChange={(e) => setLine(e.target.value)} dir="ltr"
-            className="w-full bg-transparent py-3 pr-11 pl-4 text-sm text-slate-900 focus:outline-none text-left font-mono" />
-        </Field>
-      </SettingsCard>
-      <button type="submit" disabled={saving}
-        className="flex items-center gap-2 rounded-xl bg-sky-600 text-white px-6 py-3 text-sm font-semibold hover:bg-sky-700 transition-colors disabled:opacity-50">
-        {saving ? <Loader2 className="h-5 w-5 animate-spin" /> : <Save className="h-4 w-4" />}
-        ذخیره تنظیمات
-      </button>
+    <div className="space-y-6">
+      {/* Bulk Pattern SMS Sender */}
+      <div className="glass rounded-2xl p-5 shadow-glass space-y-5">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Send className="h-4 w-4 text-sky-600 -scale-x-100" />
+              ارسال گروهی پیامک با پترن دلخواه
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              کد پترن تأییدشده در ایران‌پیامک/فراز و متغیرهای آن را وارد کرده و به کاربران انتخاب‌شده یا همه کاربران ارسال کنید.
+            </p>
+          </div>
+          <span className="rounded-xl bg-sky-50 border border-sky-100 px-3 py-1.5 text-xs font-bold text-sky-700">
+            گیرندگان: {recipientCount.toLocaleString('fa-IR')} نفر
+          </span>
+        </div>
+
+        {/* Pattern Code & Optional Line */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="کد پترن دلخواه (Pattern Code)" icon={BarChart3}>
+            <input
+              type="text"
+              value={customPattern}
+              onChange={(e) => setCustomPattern(e.target.value)}
+              placeholder="مثلاً: x9k2p4m1q8"
+              dir="ltr"
+              className="w-full bg-transparent py-3 pr-11 pl-4 text-sm text-slate-900 focus:outline-none text-left font-mono"
+            />
+          </Field>
+          <Field label="شماره خط فرستنده (اختیاری — پیش‌فرض تنظیمات)" icon={Phone}>
+            <input
+              type="text"
+              value={customLine}
+              onChange={(e) => setCustomLine(e.target.value)}
+              placeholder={line || 'خط پیش‌فرض تنظیمات'}
+              dir="ltr"
+              className="w-full bg-transparent py-3 pr-11 pl-4 text-sm text-slate-900 focus:outline-none text-left font-mono"
+            />
+          </Field>
+        </div>
+
+        {/* Dynamic Pattern Variables */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-semibold text-slate-700">متغیرهای پترن (Attributes)</label>
+            <button
+              type="button"
+              onClick={addAttrRow}
+              className="flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200 transition-colors"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              افزودن متغیر
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-400">
+            می‌توانید در مقدار هر متغیر از <code className="rounded bg-slate-100 px-1 py-0.5 text-sky-700 font-mono">{'{name}'}</code> (نام کاربر) و <code className="rounded bg-slate-100 px-1 py-0.5 text-sky-700 font-mono">{'{phone}'}</code> (شماره موبایل) استفاده کنید تا برای هر کاربر شخصی‌سازی شود.
+          </p>
+          {attrs.length > 0 && (
+            <div className="space-y-2">
+              {attrs.map((row) => (
+                <div key={row.id} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={row.key}
+                    onChange={(e) => updateAttrRow(row.id, 'key', e.target.value)}
+                    placeholder="نام متغیر (مثلاً name)"
+                    dir="ltr"
+                    className="w-1/3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-mono text-slate-800 text-left focus:outline-none focus:border-sky-400"
+                  />
+                  <input
+                    type="text"
+                    value={row.value}
+                    onChange={(e) => updateAttrRow(row.id, 'value', e.target.value)}
+                    placeholder="مقدار (مثلاً {name} یا ۳۰ درصد)"
+                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeAttrRow(row.id)}
+                    aria-label="حذف متغیر"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-red-50 hover:text-red-500 transition-colors"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Recipient Mode Selector */}
+        <div className="space-y-3">
+          <label className="block text-xs font-semibold text-slate-700">انتخاب گیرندگان</label>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {[
+              { id: 'selected' as const, label: `کاربران منتخب (${selectedUserIds.length.toLocaleString('fa-IR')})` },
+              { id: 'all' as const, label: `همه کاربران (${validUsers.length.toLocaleString('fa-IR')})` },
+              { id: 'plan' as const, label: 'بر اساس اشتراک' },
+              { id: 'custom' as const, label: `شماره‌های دلخواه (${parsedCustomPhones.length.toLocaleString('fa-IR')})` },
+            ].map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setTargetMode(opt.id);
+                  setConfirmSend(false);
+                }}
+                className={`rounded-xl px-3 py-2.5 text-xs font-semibold transition-all border ${
+                  targetMode === opt.id
+                    ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-sky-300'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Mode: Selected Users */}
+          {targetMode === 'selected' && (
+            <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="جستجوی نام یا شماره موبایل..."
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pr-9 pl-3 text-xs text-slate-800 focus:outline-none focus:border-sky-400"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={selectAllFiltered}
+                  className="shrink-0 rounded-lg bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-700 hover:bg-sky-100 transition-colors"
+                >
+                  {filteredUsers.length > 0 && filteredUsers.every((u) => selectedUserIds.includes(u.id))
+                    ? 'لغو همه'
+                    : 'انتخاب همه'}
+                </button>
+              </div>
+              <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+                {filteredUsers.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-slate-400">کاربری یافت نشد.</p>
+                ) : (
+                  filteredUsers.map((u) => {
+                    const checked = selectedUserIds.includes(u.id);
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => toggleUser(u.id)}
+                        className={`flex w-full items-center justify-between gap-3 px-2.5 py-2 text-right transition-colors ${
+                          checked ? 'bg-sky-50/70' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                              checked
+                                ? 'bg-sky-600 border-sky-600 text-white'
+                                : 'border-slate-300 bg-white'
+                            }`}
+                          >
+                            {checked && <Check className="h-3.5 w-3.5" />}
+                          </span>
+                          <span className="text-xs font-semibold text-slate-800 truncate">
+                            {u.full_name || 'بدون نام'}
+                          </span>
+                        </div>
+                        <span className="text-xs font-mono text-slate-500 shrink-0" dir="ltr">
+                          {u.phone}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Mode: By Plan */}
+          {targetMode === 'plan' && (
+            <div className="flex items-center gap-2 flex-wrap">
+              {[
+                { id: 'free' as const, label: 'طرح رایگان / آزمایشی' },
+                { id: 'basic' as const, label: 'طرح پایه' },
+                { id: 'pro' as const, label: 'طرح حرفه‌ای' },
+              ].map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setPlanFilter(p.id)}
+                  className={`rounded-xl px-4 py-2 text-xs font-semibold border transition-colors ${
+                    planFilter === p.id
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Mode: Custom Phones */}
+          {targetMode === 'custom' && (
+            <div>
+              <textarea
+                value={customPhonesText}
+                onChange={(e) => setCustomPhonesText(e.target.value)}
+                rows={3}
+                dir="ltr"
+                placeholder={'09121234567\n09351234567'}
+                className="w-full rounded-xl border border-slate-200 bg-white p-3 text-xs font-mono text-slate-800 text-left focus:outline-none focus:border-sky-400"
+              />
+              <p className="mt-1 text-[11px] text-slate-400">
+                شماره‌های موبایل (09xxxxxxxxx) را با خط جدید یا ویرگول جدا کنید. شماره‌های معتبر شناسایی‌شده: {parsedCustomPhones.length.toLocaleString('fa-IR')}
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* Error */}
+        {sendError && (
+          <div className="flex items-center gap-2 rounded-xl bg-red-50 border border-red-100 px-4 py-3 text-xs text-red-600">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{sendError}</span>
+          </div>
+        )}
+
+        {/* Result report */}
+        {sendResult && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-emerald-800">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              گزارش ارسال پیامک گروهی
+            </div>
+            <div className="flex items-center gap-4 text-xs flex-wrap">
+              <span className="text-slate-700">کل: <strong>{sendResult.total.toLocaleString('fa-IR')}</strong></span>
+              <span className="text-emerald-700">موفق: <strong>{sendResult.sent.toLocaleString('fa-IR')}</strong></span>
+              <span className="text-red-600">ناموفق: <strong>{sendResult.failed.toLocaleString('fa-IR')}</strong></span>
+            </div>
+            {sendResult.errors.length > 0 && (
+              <div className="mt-2 max-h-28 overflow-y-auto rounded-lg bg-white/80 p-2 text-[11px] text-red-600 space-y-1">
+                {sendResult.errors.map((er, idx) => (
+                  <p key={idx} dir="ltr" className="text-left font-mono">
+                    {er.phone}: {er.error}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Send / Confirm button */}
+        {confirmSend ? (
+          <div className="flex items-center justify-between gap-3 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 flex-wrap">
+            <p className="text-xs font-semibold text-amber-800">
+              آیا از ارسال پیامک با پترن <code className="font-mono">{customPattern}</code> به {recipientCount.toLocaleString('fa-IR')} نفر مطمئن هستید؟
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmSend(false)}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                انصراف
+              </button>
+              <button
+                type="button"
+                onClick={executeBulkSend}
+                disabled={sending}
+                className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5 -scale-x-100" />}
+                بله، ارسال کن
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={sending || !customPattern.trim() || (recipientCount === 0 && targetMode !== 'plan')}
+            onClick={() => {
+              if (recipientCount > 1 || targetMode === 'all' || targetMode === 'plan') {
+                setConfirmSend(true);
+              } else {
+                void executeBulkSend();
+              }
+            }}
+            className="flex items-center justify-center gap-2 rounded-xl bg-sky-600 text-white px-6 py-3 text-sm font-semibold hover:bg-sky-700 transition-colors shadow-lg shadow-sky-500/20 disabled:opacity-50"
+          >
+            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4 -scale-x-100" />}
+            {sending ? 'در حال ارسال گروهی...' : `ارسال پیامک گروهی (${recipientCount.toLocaleString('fa-IR')} نفر)`}
+          </button>
+        )}
+      </div>
+
+      {/* SMS Panel Settings */}
+      <form onSubmit={handleSave} className="space-y-4 max-w-lg">
+        <SettingsCard title="تنظیمات پنل پیامک (ایران‌پیامک / فراز)">
+          <Field label="API Key" icon={KeyRound}>
+            <input type="text" value={apiKey} onChange={(e) => setApiKey(e.target.value)} dir="ltr"
+              className="w-full bg-transparent py-3 pr-11 pl-4 text-sm text-slate-900 focus:outline-none text-left font-mono" />
+          </Field>
+          <Field label="کد الگوی ورود (OTP Pattern Code)" icon={BarChart3}>
+            <input type="text" value={pattern} onChange={(e) => setPattern(e.target.value)} dir="ltr"
+              className="w-full bg-transparent py-3 pr-11 pl-4 text-sm text-slate-900 focus:outline-none text-left font-mono" />
+          </Field>
+          <Field label="شماره خط فرستنده" icon={Phone}>
+            <input type="text" value={line} onChange={(e) => setLine(e.target.value)} dir="ltr"
+              className="w-full bg-transparent py-3 pr-11 pl-4 text-sm text-slate-900 focus:outline-none text-left font-mono" />
+          </Field>
+        </SettingsCard>
+        <button type="submit" disabled={saving}
+          className="flex items-center gap-2 rounded-xl bg-slate-900 text-white px-6 py-3 text-sm font-semibold hover:bg-slate-800 transition-colors disabled:opacity-50">
+          {saving ? <Loader2 className="h-5 w-5 animate-spin" /> : <Save className="h-4 w-4" />}
+          ذخیره تنظیمات
+        </button>
+      </form>
+
       {toast && <Toast text={toast} />}
-    </form>
+    </div>
   );
 }
 

@@ -27,6 +27,7 @@ import { WATERMARK_TEXT } from '@/data/plans';
 import { exportToPDF } from '@/services/pdfExport';
 import { isNativeApp } from '@/lib/capacitor';
 import { LetterEditor } from '@/components/editor/LetterEditor';
+import { KatebLoader } from '@/components/KatebLoader';
 import { htmlToPlainText, looksLikeHtml, normalizeRichHtml } from '@/lib/richtext';
 import { anonymizeContent } from '@/services/aiEngine';
 import type { GeneratedLetter } from '@/types';
@@ -316,13 +317,7 @@ export function Preview() {
   const watermarkText = hasWatermark ? WATERMARK_TEXT : '';
 
   if (isLoading) {
-    return (
-      <div className="flex flex-col items-center justify-center py-20">
-        <Loader2 className="h-10 w-10 text-indigo-500 animate-spin mb-4" />
-        <p className="text-sm font-semibold text-slate-700">در حال بارگذاری مکتوب...</p>
-        <p className="text-xs text-slate-400 mt-1">لطفاً صبر کنید</p>
-      </div>
-    );
+    return <KatebLoader title="در حال آماده‌سازی مکتوب..." subtitle="لطفاً چند لحظه صبر کنید" />;
   }
 
   if (!generatedContent) {

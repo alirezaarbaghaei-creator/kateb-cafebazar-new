@@ -6,6 +6,7 @@ import com.getcapacitor.BridgeActivity;
 import com.kateb.app.plugins.CafeBazaarBillingPlugin;
 import com.kateb.app.plugins.DownloadsPlugin;
 import com.kateb.app.plugins.OtpAutofillPlugin;
+import com.kateb.app.plugins.VoiceInputPlugin;
 
 public class MainActivity extends BridgeActivity {
     @Override
@@ -53,7 +54,11 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CafeBazaarBillingPlugin.class);
         registerPlugin(DownloadsPlugin.class);
         registerPlugin(OtpAutofillPlugin.class);
+        registerPlugin(VoiceInputPlugin.class);
         super.onCreate(savedInstanceState);
+        if (getSupportActionBar() != null) {
+            getSupportActionBar().hide();
+        }
     }
 
     private static void deleteRecursive(java.io.File f) {
