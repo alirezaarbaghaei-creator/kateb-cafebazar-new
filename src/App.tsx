@@ -1,26 +1,29 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Sidebar, BottomNav } from '@/components/Navigation';
 import { MobileHeader } from '@/components/MobileHeader';
 import { Dashboard } from '@/pages/Dashboard';
-import { Templates } from '@/pages/Templates';
-import { ChatFlow } from '@/pages/ChatFlow';
-import { Preview } from '@/pages/Preview';
-import { Archive } from '@/pages/Archive';
-import { ProfilePage } from '@/pages/ProfilePage';
-import { Discovery } from '@/pages/Discovery';
-import { Drafts } from '@/pages/Drafts';
 import { AuthPage } from '@/pages/AuthPage';
-import { AdminPage } from '@/pages/AdminPage';
-import { AccountPage } from '@/pages/AccountPage';
-import { PricingPage } from '@/pages/PricingPage';
-import { ManagerPage } from '@/pages/ManagerPage';
-import { PaymentCallback } from '@/pages/PaymentCallback';
-import { PaymentResult } from '@/pages/PaymentResult';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { UpgradeModal } from '@/components/UpgradeModal';
 import { KatebLoader } from '@/components/KatebLoader';
+
+// Route-level code splitting: keeps TipTap (~422 KB), jsPDF (~543 KB),
+// AdminPage, and ManagerPage completely out of the initial boot bundle.
+const Templates = lazy(() => import('@/pages/Templates').then((m) => ({ default: m.Templates })));
+const ChatFlow = lazy(() => import('@/pages/ChatFlow').then((m) => ({ default: m.ChatFlow })));
+const Preview = lazy(() => import('@/pages/Preview').then((m) => ({ default: m.Preview })));
+const Archive = lazy(() => import('@/pages/Archive').then((m) => ({ default: m.Archive })));
+const ProfilePage = lazy(() => import('@/pages/ProfilePage').then((m) => ({ default: m.ProfilePage })));
+const Discovery = lazy(() => import('@/pages/Discovery').then((m) => ({ default: m.Discovery })));
+const Drafts = lazy(() => import('@/pages/Drafts').then((m) => ({ default: m.Drafts })));
+const AdminPage = lazy(() => import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })));
+const AccountPage = lazy(() => import('@/pages/AccountPage').then((m) => ({ default: m.AccountPage })));
+const PricingPage = lazy(() => import('@/pages/PricingPage').then((m) => ({ default: m.PricingPage })));
+const ManagerPage = lazy(() => import('@/pages/ManagerPage').then((m) => ({ default: m.ManagerPage })));
+const PaymentCallback = lazy(() => import('@/pages/PaymentCallback').then((m) => ({ default: m.PaymentCallback })));
+const PaymentResult = lazy(() => import('@/pages/PaymentResult').then((m) => ({ default: m.PaymentResult })));
 import { useAppStore } from '@/store/appStore';
 import { useAuthStore } from '@/store/authStore';
 import { useDraftsStore } from '@/store/draftsStore';
@@ -144,19 +147,27 @@ function AppShell() {
 
   // Payment callback route: standalone page, no auth required
   if (paymentView === 'callback') {
-    return <PaymentCallback onDone={(oid) => {
-      const newUrl = oid ? `/payment/result?order_id=${oid}` : '/payment/result';
-      window.history.replaceState({}, '', newUrl);
-      setPaymentView('result');
-    }} />;
+    return (
+      <Suspense fallback={<KatebLoader fullScreen title="کاتب" subtitle="در حال بررسی وضعیت پرداخت..." />}>
+        <PaymentCallback onDone={(oid) => {
+          const newUrl = oid ? `/payment/result?order_id=${oid}` : '/payment/result';
+          window.history.replaceState({}, '', newUrl);
+          setPaymentView('result');
+        }} />
+      </Suspense>
+    );
   }
 
   // Payment result route: standalone page, no auth required
   if (paymentView === 'result') {
-    return <PaymentResult onDone={() => {
-      window.history.replaceState({}, '', '/');
-      setPaymentView(null);
-    }} />;
+    return (
+      <Suspense fallback={<KatebLoader fullScreen title="کاتب" subtitle="در حال بارگذاری نتیجه پرداخت..." />}>
+        <PaymentResult onDone={() => {
+          window.history.replaceState({}, '', '/');
+          setPaymentView(null);
+        }} />
+      </Suspense>
+    );
   }
 
   if (loading) {
@@ -210,7 +221,9 @@ function AppShell() {
               exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
             >
-              {pages[currentPage] ?? <Dashboard />}
+              <Suspense fallback={<KatebLoader title="کاتب" subtitle="در حال بارگذاری صفحه..." />}>
+                {pages[currentPage] ?? <Dashboard />}
+              </Suspense>
             </motion.div>
           </AnimatePresence>
         </div>

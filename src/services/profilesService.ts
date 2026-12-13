@@ -14,17 +14,24 @@ export interface ProfileRow {
   created_at: string;
 }
 
+function parseDbBool(v: unknown): boolean {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return v === 1;
+  if (typeof v === 'string') return v === '1' || v.toLowerCase() === 'true';
+  return false;
+}
+
 function rowToProfile(row: ProfileRow): Profile {
   return {
     id: row.id,
-    fullName: row.full_name,
-    nationalId: row.national_id,
-    employeeCode: row.employee_code,
-    organization: row.organization,
-    jobTitle: row.job_title,
-    extraFields: row.extra_fields ?? {},
-    isDefault: row.is_default,
-    createdAt: new Date(row.created_at).getTime(),
+    fullName: row.full_name ?? '',
+    nationalId: row.national_id ?? '',
+    employeeCode: row.employee_code ?? '',
+    organization: row.organization ?? '',
+    jobTitle: row.job_title ?? '',
+    extraFields: row.extra_fields && typeof row.extra_fields === 'object' ? row.extra_fields : {},
+    isDefault: parseDbBool(row.is_default),
+    createdAt: new Date(row.created_at).getTime() || Date.now(),
   };
 }
 
@@ -87,9 +94,9 @@ export async function deleteProfile(id: string): Promise<boolean> {
 
 export async function setDefaultProfile(id: string, allIds: string[]): Promise<boolean> {
   try {
-    for (const pid of allIds) {
-      await api.updateProfileApi(pid, { is_default: pid === id });
-    }
+    await Promise.all(
+      allIds.map((pid) => api.updateProfileApi(pid, { is_default: pid === id })),
+    );
     return true;
   } catch {
     return false;

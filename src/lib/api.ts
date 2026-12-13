@@ -204,6 +204,7 @@ export interface AdminTemplateRow {
   created_at: string;
   rating: number;
   rating_count: number;
+  usage_count?: number;
 }
 
 export async function adminTemplatesListApi(): Promise<{ data: AdminTemplateRow[]; total: number }> {
@@ -212,8 +213,25 @@ export async function adminTemplatesListApi(): Promise<{ data: AdminTemplateRow[
 export async function adminTemplateApproveApi(id: string): Promise<void> {
   await apiCall('admin_template_approve', { id });
 }
+export async function adminTemplateUpdateApi(
+  id: string,
+  patch: { title?: string; category?: string; sample_content?: string; is_approved?: boolean },
+): Promise<void> {
+  await apiCall('admin_template_update', { id, ...patch });
+}
 export async function adminTemplateRejectApi(id: string): Promise<void> {
   await apiCall('admin_template_reject', { id });
+}
+export async function adminTemplatesBulkDeleteApi(ids: string[]): Promise<number> {
+  if (ids.length === 0) return 0;
+  try {
+    const d = await apiCall('admin_templates_bulk_delete', { ids });
+    return Number(d.deleted ?? ids.length);
+  } catch {
+    // Fallback for older server deployments without admin_templates_bulk_delete
+    await Promise.all(ids.map((id) => apiCall('admin_template_reject', { id })));
+    return ids.length;
+  }
 }
 
 // ─── Coins ─────────────────────────────────────────────────────
@@ -271,6 +289,15 @@ export interface AdminUserRow {
   created_at: string;
 }
 
+export interface AiProviderConfig {
+  id: string;
+  name: string;
+  api_url: string;
+  api_key: string;
+  models: string;
+  enabled: boolean;
+}
+
 export interface AdminSettings {
   sms_api_key: string;
   sms_pattern_code: string;
@@ -278,6 +305,7 @@ export interface AdminSettings {
   ai_api_url: string;
   ai_api_key: string;
   ai_models: string;
+  ai_providers?: AiProviderConfig[];
   zarinpal_merchant_id: string;
   zarinpal_sandbox: boolean;
   bazaar_client_id: string;
@@ -326,9 +354,10 @@ export interface AdminBulkSmsPayload {
   pattern_code: string;
   attributes: Record<string, string>;
   line_number?: string;
-  target_mode: 'all' | 'selected' | 'plan' | 'custom';
+  target_mode: 'all' | 'selected' | 'plan' | 'expired' | 'expiring_soon' | 'custom';
   user_ids?: string[];
   plan_type?: 'free' | 'basic' | 'pro';
+  expiring_days?: number;
   phones?: string[];
 }
 
@@ -344,10 +373,33 @@ export async function adminSendPatternSms(payload: AdminBulkSmsPayload): Promise
   return (d.data ?? d) as AdminBulkSmsResult;
 }
 
-export async function aiTestApi(): Promise<{ success: boolean; message: string; response?: string }> {
+export interface AiTestAttempt {
+  provider: string;
+  model: string;
+  ok: boolean;
+  error: string;
+}
+
+export interface AiTestResult {
+  success: boolean;
+  message: string;
+  response?: string;
+  provider?: string;
+  model?: string;
+  attempts?: AiTestAttempt[];
+}
+
+export async function aiTestApi(provider?: AiProviderConfig): Promise<AiTestResult> {
   try {
-    const data = await apiCall('ai_test');
-    return { success: !!data.success, message: data.message ?? 'پاسخی دریافت نشد', response: data.response };
+    const data = await apiCall('ai_test', provider ? { provider } : {});
+    return {
+      success: !!data.success,
+      message: data.message ?? 'پاسخی دریافت نشد',
+      response: data.response,
+      provider: data.provider,
+      model: data.model,
+      attempts: Array.isArray(data.attempts) ? data.attempts : undefined,
+    };
   } catch (err) {
     return { success: false, message: err instanceof Error ? err.message : 'خطا در اتصال' };
   }
@@ -365,8 +417,35 @@ export async function adminUserAddCoins(id: string, amount: number): Promise<voi
   await apiCall('admin_user_add_coins', { id, amount });
 }
 
-export async function adminUserSetPlan(id: string, planId: string): Promise<void> {
-  await apiCall('admin_user_set_plan', { id, plan_id: planId });
+export async function adminUserSetPlan(
+  id: string,
+  planId: string,
+  durationDays: number = 30,
+): Promise<void> {
+  await apiCall('admin_user_set_plan', { id, plan_id: planId, duration_days: durationDays });
+}
+
+export interface AdminBulkSetPlanPayload {
+  plan_id: 'free' | 'basic' | 'pro';
+  duration_days: number;
+  target_mode: 'free_only' | 'all' | 'selected' | 'plan';
+  user_ids?: string[];
+  source_plan?: 'free' | 'basic' | 'pro';
+  reset_usage?: boolean;
+}
+
+export interface AdminBulkSetPlanResult {
+  updated: number;
+  plan_id: string;
+  duration_days: number;
+  expires_at: string | null;
+}
+
+export async function adminBulkSetPlan(
+  payload: AdminBulkSetPlanPayload,
+): Promise<AdminBulkSetPlanResult> {
+  const d = await apiCall('admin_bulk_set_plan', payload as unknown as Record<string, unknown>);
+  return (d.data ?? d) as AdminBulkSetPlanResult;
 }
 
 // ─── Zarinpal Payments ─────────────────────────────────────────

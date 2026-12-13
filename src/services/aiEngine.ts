@@ -253,6 +253,9 @@ export function anonymizeContent(
     const container = document.createElement('div');
     container.innerHTML = sanitizeLetterHtml(content);
 
+    // Never leak personal signature images into public template previews
+    container.querySelectorAll('.kateb-signature-block, img').forEach((el) => el.remove());
+
     const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
     const textNodes: Text[] = [];
     let current = walker.nextNode();

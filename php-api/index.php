@@ -10,6 +10,7 @@
 
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
+date_default_timezone_set('Asia/Tehran');
 set_time_limit(120);
 ini_set('max_execution_time', '120');
 
@@ -324,7 +325,7 @@ function init_tables(): void {
         try { $pdo->exec("ALTER TABLE plan_orders ADD INDEX idx_plan_orders_purchase_token (purchase_token(100))"); } catch (Exception $e) {}
     }
 
-    // Add Bazaar credential columns to kateb_settings if missing
+    // Add Bazaar credential & multi-provider AI columns to kateb_settings if missing
     $settingsCols = $pdo->query("SHOW COLUMNS FROM kateb_settings")->fetchAll(PDO::FETCH_COLUMN);
     $bazaarSettingsCols = [
         'bazaar_client_id' => "ADD COLUMN bazaar_client_id TEXT DEFAULT ''",
@@ -332,6 +333,7 @@ function init_tables(): void {
         'bazaar_refresh_token' => "ADD COLUMN bazaar_refresh_token TEXT DEFAULT ''",
         'bazaar_access_token' => "ADD COLUMN bazaar_access_token TEXT DEFAULT ''",
         'bazaar_access_token_expires' => "ADD COLUMN bazaar_access_token_expires DATETIME NULL",
+        'ai_providers' => "ADD COLUMN ai_providers LONGTEXT NULL",
     ];
     foreach ($bazaarSettingsCols as $col => $sql) {
         if (!in_array($col, $settingsCols)) {
@@ -407,6 +409,16 @@ function get_session_user(): ?array {
 }
 
 function reset_usage_if_needed(array &$user): void {
+    // Auto-downgrade expired paid/trial plans back to free
+    $planType = $user['plan_type'] ?? 'free';
+    $expiresAt = $user['plan_expires_at'] ?? null;
+    if ($planType !== 'free' && $expiresAt && strtotime($expiresAt) < time()) {
+        db()->prepare("UPDATE kateb_users SET plan_type = 'free', plan_expires_at = NULL WHERE id = ?")
+            ->execute([$user['id']]);
+        $user['plan_type'] = 'free';
+        $user['plan_expires_at'] = null;
+    }
+
     $cycleStart = $user['usage_cycle_start'] ?? null;
     $needsReset = false;
     if (!$cycleStart) {
@@ -558,50 +570,137 @@ try {
     $act = action();
     $b = body();
 
+    // ─── AI Multi-Provider Helpers ────────────────────────────
+    $getAiProviders = function (array $s): array {
+        $raw = $s['ai_providers'] ?? null;
+        $list = [];
+        if (is_string($raw) && trim($raw) !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) $list = $decoded;
+        } elseif (is_array($raw)) {
+            $list = $raw;
+        }
+        $normalized = [];
+        foreach ($list as $idx => $p) {
+            if (!is_array($p)) continue;
+            $url = rtrim(trim((string)($p['api_url'] ?? '')), '/');
+            $key = trim((string)($p['api_key'] ?? ''));
+            $models = trim((string)($p['models'] ?? ''));
+            if ($url === '' && $key === '' && $models === '') continue;
+            $normalized[] = [
+                'id' => (string)($p['id'] ?? ('provider-' . ($idx + 1))),
+                'name' => trim((string)($p['name'] ?? '')) ?: ('سرویس ' . ($idx + 1)),
+                'api_url' => $url ?: 'https://ai.parspack.com/v1',
+                'api_key' => $key,
+                'models' => $models ?: 'qwen/qwen3-32b',
+                'enabled' => array_key_exists('enabled', $p) ? (bool)$p['enabled'] : true,
+            ];
+        }
+        if (count($normalized) === 0) {
+            $normalized[] = [
+                'id' => 'provider-1',
+                'name' => 'سرویس اصلی',
+                'api_url' => rtrim(trim((string)($s['ai_api_url'] ?? '')) ?: 'https://ai.parspack.com/v1', '/'),
+                'api_key' => trim((string)($s['ai_api_key'] ?? '')),
+                'models' => trim((string)($s['ai_models'] ?? '')) ?: 'qwen/qwen3-32b',
+                'enabled' => true,
+            ];
+        }
+        return $normalized;
+    };
+
+    $callAiWithFailover = function (array $providers, array $messages, float $temperature, int $maxTokens, ?string $requestedModel = null): array {
+        $attempts = [];
+        $activeProviders = array_values(array_filter($providers, fn($p) => !empty($p['enabled']) && !empty($p['api_url'])));
+        if (count($activeProviders) === 0) {
+            return ['ok' => false, 'error' => 'هیچ سرویس هوش مصنوعی فعالی تنظیم نشده است.', 'attempts' => []];
+        }
+
+        foreach ($activeProviders as $p) {
+            $pName = $p['name'] ?? 'AI';
+            $baseUrl = rtrim((string)$p['api_url'], '/');
+            $apiKey = (string)($p['api_key'] ?? '');
+            $modelsList = array_values(array_filter(array_map('trim', explode(',', (string)($p['models'] ?? '')))));
+            if (count($modelsList) === 0) $modelsList = ['qwen/qwen3-32b'];
+
+            // If client explicitly requested a model that exists in this provider's list, try it first
+            if ($requestedModel && in_array($requestedModel, $modelsList, true)) {
+                $modelsList = array_values(array_unique(array_merge([$requestedModel], $modelsList)));
+            }
+
+            $endpoint = $baseUrl . '/chat/completions';
+            foreach ($modelsList as $model) {
+                $payload = [
+                    'model' => $model,
+                    'messages' => $messages,
+                    'temperature' => $temperature,
+                    'max_tokens' => $maxTokens,
+                ];
+                $headers = [];
+                if ($apiKey !== '') {
+                    $headers[] = "Authorization: Bearer {$apiKey}";
+                }
+                $result = http_post_json($endpoint, $payload, $headers);
+
+                if ($result['error']) {
+                    $attempts[] = ['provider' => $pName, 'model' => $model, 'ok' => false, 'error' => 'خطای شبکه: ' . $result['error']];
+                    continue;
+                }
+                if ($result['code'] >= 400) {
+                    $detail = mb_substr((string)($result['raw'] ?? ''), 0, 220);
+                    $attempts[] = ['provider' => $pName, 'model' => $model, 'ok' => false, 'error' => "HTTP {$result['code']}: {$detail}"];
+                    continue;
+                }
+                if ($result['body'] === null || !is_array($result['body'])) {
+                    $attempts[] = ['provider' => $pName, 'model' => $model, 'ok' => false, 'error' => 'پاسخ JSON نامعتبر'];
+                    continue;
+                }
+
+                $body = $result['body'];
+                if (isset($body['choices'][0]['message'])) {
+                    $msg = $body['choices'][0]['message'];
+                    if (empty($msg['content']) && !empty($msg['reasoning'])) {
+                        $body['choices'][0]['message']['content'] = $msg['reasoning'];
+                    }
+                }
+                $contentText = trim((string)($body['choices'][0]['message']['content'] ?? ''));
+                if ($contentText === '') {
+                    $attempts[] = ['provider' => $pName, 'model' => $model, 'ok' => false, 'error' => 'پاسخ متنی خالی بود'];
+                    continue;
+                }
+
+                $attempts[] = ['provider' => $pName, 'model' => $model, 'ok' => true, 'error' => ''];
+                return [
+                    'ok' => true,
+                    'body' => $body,
+                    'provider' => $pName,
+                    'model' => $model,
+                    'text' => $contentText,
+                    'attempts' => $attempts,
+                ];
+            }
+        }
+
+        $summary = implode(' | ', array_map(fn($a) => "{$a['provider']} ({$a['model']}): {$a['error']}", $attempts));
+        return ['ok' => false, 'error' => 'تمام سرویس‌های هوش مصنوعی با خطا مواجه شدند: ' . $summary, 'attempts' => $attempts];
+    };
+
     // ─── AI Proxy (action via query param) ────────────────────
     if ($act === 'ai_proxy') {
         $user = get_session_user();
         if (!$user) json_error('احراز هویت نشده', 401);
         $s = get_settings();
-        $aiUrl = rtrim($s['ai_api_url'] ?: 'https://ai.parspack.com/v1', '/');
-        $aiKey = $s['ai_api_key'] ?: '';
-        $defaultModel = trim(explode(',', $s['ai_models'] ?? '')[0] ?? 'qwen/qwen3-32b');
-        $model = $b['model'] ?? $defaultModel;
-        $messages = $b['messages'] ?? [];
-        $temperature = $b['temperature'] ?? 0.7;
-        $maxTokens = $b['max_tokens'] ?? 2000;
+        $providers = $getAiProviders($s);
+        $requestedModel = isset($b['model']) && trim((string)$b['model']) !== '' ? trim((string)$b['model']) : null;
+        $messages = is_array($b['messages'] ?? null) ? $b['messages'] : [];
+        $temperature = isset($b['temperature']) ? (float)$b['temperature'] : 0.7;
+        $maxTokens = isset($b['max_tokens']) ? (int)$b['max_tokens'] : 2000;
 
-        $endpoint = $aiUrl . '/chat/completions';
-        $payload = [
-            'model' => $model,
-            'messages' => $messages,
-            'temperature' => $temperature,
-            'max_tokens' => (int)$maxTokens,
-        ];
-
-        $result = http_post_json($endpoint, $payload, [
-            "Authorization: Bearer {$aiKey}",
-        ]);
-        if ($result['error']) {
-            json_error('خطا در ارتباط با سرور هوش مصنوعی: ' . $result['error'], 502);
+        $res = $callAiWithFailover($providers, $messages, $temperature, $maxTokens, $requestedModel);
+        if (!$res['ok']) {
+            json_error($res['error'] ?? 'خطا در ارتباط با سرور هوش مصنوعی', 502);
         }
-        if ($result['code'] >= 400) {
-            $detail = substr($result['raw'] ?? '', 0, 500);
-            json_error("AI API error {$result['code']}: {$detail}", 502);
-        }
-        if ($result['body'] === null) {
-            json_error('پاسخ هوش مصنوعی خالی است', 502);
-        }
-
-        // Some Parspack reasoning models return content in reasoning field instead of content
-        $body = $result['body'];
-        if (isset($body['choices'][0]['message'])) {
-            $msg = $body['choices'][0]['message'];
-            if (empty($msg['content']) && !empty($msg['reasoning'])) {
-                $body['choices'][0]['message']['content'] = $msg['reasoning'];
-            }
-        }
-        json_out($body);
+        json_out($res['body']);
     }
 
     // ─── AI Test (admin only) ────────────────────────────────
@@ -609,46 +708,40 @@ try {
         $user = get_session_user();
         if (!$user || !$user['is_admin']) json_error('دسترسی غیرمجاز', 403);
         $s = get_settings();
-        $aiUrl = rtrim($s['ai_api_url'] ?: 'https://ai.parspack.com/v1', '/');
-        $aiKey = $s['ai_api_key'] ?: '';
-        $defaultModel = trim(explode(',', $s['ai_models'] ?? '')[0] ?? 'qwen/qwen3-32b');
+
+        // Allow testing a single provider passed in body, or the full saved failover chain
+        if (isset($b['provider']) && is_array($b['provider'])) {
+            $p = $b['provider'];
+            $providers = [[
+                'id' => (string)($p['id'] ?? 'test'),
+                'name' => trim((string)($p['name'] ?? '')) ?: 'سرویس تست',
+                'api_url' => rtrim(trim((string)($p['api_url'] ?? '')), '/'),
+                'api_key' => trim((string)($p['api_key'] ?? '')),
+                'models' => trim((string)($p['models'] ?? '')) ?: 'qwen/qwen3-32b',
+                'enabled' => true,
+            ]];
+        } else {
+            $providers = $getAiProviders($s);
+        }
 
         $testPrompt = 'سلام! لطفاً یک جمله کوتاه و مفید بگو.';
-        $endpoint = $aiUrl . '/chat/completions';
-        $payload = [
-            'model' => $defaultModel,
-            'messages' => [['role' => 'user', 'content' => $testPrompt]],
-            'temperature' => 0.7,
-            'max_tokens' => 200,
-        ];
+        $res = $callAiWithFailover($providers, [['role' => 'user', 'content' => $testPrompt]], 0.7, 200, null);
 
-        $result = http_post_json($endpoint, $payload, [
-            "Authorization: Bearer {$aiKey}",
-        ]);
-
-        if ($result['error']) {
-            json_out(['success' => false, 'message' => 'خطا در اتصال: ' . $result['error']]);
-        }
-        if ($result['code'] >= 400) {
-            $detail = substr($result['raw'] ?? '', 0, 300);
-            json_out(['success' => false, 'message' => "خطای API ({$result['code']}): {$detail}"]);
-        }
-        if ($result['body'] === null) {
-            json_out(['success' => false, 'message' => 'پاسخ خالی دریافت شد']);
-        }
-
-        // Extract response text, handling reasoning models
-        $text = '';
-        $msg = $result['body']['choices'][0]['message'] ?? null;
-        if ($msg) {
-            $text = $msg['content'] ?? '';
-            if (!$text && !empty($msg['reasoning'])) $text = $msg['reasoning'];
-        }
-
-        if ($text) {
-            json_out(['success' => true, 'message' => 'اتصال موفق!', 'response' => $text]);
+        if ($res['ok']) {
+            json_out([
+                'success' => true,
+                'message' => "اتصال موفق از طریق «{$res['provider']}» (مدل {$res['model']})",
+                'response' => $res['text'],
+                'provider' => $res['provider'],
+                'model' => $res['model'],
+                'attempts' => $res['attempts'],
+            ]);
         } else {
-            json_out(['success' => false, 'message' => 'پاسخی از هوش مصنوعی دریافت نشد']);
+            json_out([
+                'success' => false,
+                'message' => $res['error'] ?? 'پاسخی از هوش مصنوعی دریافت نشد',
+                'attempts' => $res['attempts'],
+            ]);
         }
     }
 
@@ -1478,7 +1571,7 @@ try {
     if (!$user['is_admin']) json_error('دسترسی غیرمجاز', 403);
 
     if ($act === 'admin_users_list') {
-        $stmt = db()->query("SELECT id, phone, full_name, is_admin, coins, plan_type, created_at FROM kateb_users ORDER BY created_at DESC");
+        $stmt = db()->query("SELECT id, phone, full_name, is_admin, coins, plan_type, plan_expires_at, created_at FROM kateb_users ORDER BY created_at DESC");
         json_out(['data' => $stmt->fetchAll()]);
     }
     if ($act === 'admin_user_set_coins') {
@@ -1516,19 +1609,72 @@ try {
     if ($act === 'admin_user_set_plan') {
         $targetId = (string)($b['id'] ?? '');
         $planId = (string)($b['plan_id'] ?? 'free');
+        $durationDays = max(1, min(3650, (int)($b['duration_days'] ?? 30)));
         if (!$targetId) json_error('کاربر نامعتبر', 400);
         $validPlans = ['free', 'basic', 'pro'];
         if (!in_array($planId, $validPlans, true)) json_error('طرح نامعتبر', 400);
 
         $cycleStart = now_iso();
-        $expiryDate = $planId === 'free' ? null : date('Y-m-d H:i:s', strtotime('+30 days'));
+        $expiryDate = $planId === 'free' ? null : date('Y-m-d H:i:s', strtotime("+{$durationDays} days"));
         db()->prepare("UPDATE kateb_users SET plan_type = ?, ai_assistant_usage_this_month = 0, template_usage_this_month = 0, usage_cycle_start = ?, plan_expires_at = ? WHERE id = ?")
             ->execute([$planId, $cycleStart, $expiryDate, $targetId]);
 
-        $stmt = db()->prepare("SELECT id, phone, full_name, is_admin, coins, plan_type, ai_assistant_usage_this_month, template_usage_this_month, usage_cycle_start, created_at FROM kateb_users WHERE id = ? LIMIT 1");
+        $stmt = db()->prepare("SELECT id, phone, full_name, is_admin, coins, plan_type, ai_assistant_usage_this_month, template_usage_this_month, usage_cycle_start, plan_expires_at, created_at FROM kateb_users WHERE id = ? LIMIT 1");
         $stmt->execute([$targetId]);
         $updated = $stmt->fetch();
         json_out(['success' => true, 'data' => $updated]);
+    }
+    if ($act === 'admin_bulk_set_plan') {
+        $planId = trim((string)($b['plan_id'] ?? 'pro'));
+        $validPlans = ['free', 'basic', 'pro'];
+        if (!in_array($planId, $validPlans, true)) json_error('طرح نامعتبر', 400);
+
+        $durationDays = max(1, min(3650, (int)($b['duration_days'] ?? 7)));
+        $targetMode = trim((string)($b['target_mode'] ?? 'free_only'));
+        $resetUsage = array_key_exists('reset_usage', $b) ? (bool)$b['reset_usage'] : true;
+
+        $cycleStart = now_iso();
+        $expiryDate = $planId === 'free' ? null : date('Y-m-d H:i:s', strtotime("+{$durationDays} days"));
+
+        $setSql = $resetUsage
+            ? "plan_type = ?, ai_assistant_usage_this_month = 0, template_usage_this_month = 0, usage_cycle_start = ?, plan_expires_at = ?"
+            : "plan_type = ?, usage_cycle_start = ?, plan_expires_at = ?";
+        $baseParams = [$planId, $cycleStart, $expiryDate];
+
+        if ($targetMode === 'all') {
+            $stmt = db()->prepare("UPDATE kateb_users SET $setSql");
+            $stmt->execute($baseParams);
+            $updatedCount = $stmt->rowCount();
+        } elseif ($targetMode === 'free_only') {
+            $stmt = db()->prepare("UPDATE kateb_users SET $setSql WHERE COALESCE(plan_type, 'free') = 'free' OR (plan_expires_at IS NOT NULL AND plan_expires_at < ?)");
+            $stmt->execute(array_merge($baseParams, [$cycleStart]));
+            $updatedCount = $stmt->rowCount();
+        } elseif ($targetMode === 'plan') {
+            $sourcePlan = trim((string)($b['source_plan'] ?? 'free'));
+            if (!in_array($sourcePlan, $validPlans, true)) json_error('فیلتر طرح مبدا نامعتبر است', 400);
+            $stmt = db()->prepare("UPDATE kateb_users SET $setSql WHERE COALESCE(plan_type, 'free') = ?");
+            $stmt->execute(array_merge($baseParams, [$sourcePlan]));
+            $updatedCount = $stmt->rowCount();
+        } elseif ($targetMode === 'selected') {
+            $userIds = is_array($b['user_ids'] ?? null) ? array_values(array_filter(array_map('strval', $b['user_ids']))) : [];
+            if (count($userIds) === 0) json_error('هیچ کاربری انتخاب نشده است', 400);
+            $ph = implode(',', array_fill(0, count($userIds), '?'));
+            $stmt = db()->prepare("UPDATE kateb_users SET $setSql WHERE id IN ($ph)");
+            $stmt->execute(array_merge($baseParams, $userIds));
+            $updatedCount = $stmt->rowCount();
+        } else {
+            json_error('حالت انتخاب کاربران نامعتبر است', 400);
+        }
+
+        json_out([
+            'success' => true,
+            'data' => [
+                'updated' => $updatedCount,
+                'plan_id' => $planId,
+                'duration_days' => $planId === 'free' ? 0 : $durationDays,
+                'expires_at' => $expiryDate,
+            ],
+        ]);
     }
 
     if ($act === 'admin_user_create') {
@@ -1542,12 +1688,42 @@ try {
         json_out(['data' => ['id' => $newId]]);
     }
     if ($act === 'admin_settings_get') {
-        json_out(['data' => get_settings()]);
+        $s = get_settings();
+        $s['ai_providers'] = $getAiProviders($s);
+        json_out(['data' => $s]);
     }
     if ($act === 'admin_settings_update') {
         $fields = []; $vals = [];
         foreach (['sms_api_key', 'sms_pattern_code', 'sms_line_number', 'ai_api_url', 'ai_api_key', 'ai_models', 'zarinpal_merchant_id', 'bazaar_client_id', 'bazaar_client_secret', 'bazaar_refresh_token'] as $f) {
             if (array_key_exists($f, $b)) { $fields[] = "$f = ?"; $vals[] = $b[$f]; }
+        }
+        if (array_key_exists('ai_providers', $b) && is_array($b['ai_providers'])) {
+            $cleanProviders = [];
+            foreach ($b['ai_providers'] as $idx => $p) {
+                if (!is_array($p)) continue;
+                $cleanProviders[] = [
+                    'id' => (string)($p['id'] ?? ('provider-' . ($idx + 1))),
+                    'name' => trim((string)($p['name'] ?? '')) ?: ('سرویس ' . ($idx + 1)),
+                    'api_url' => rtrim(trim((string)($p['api_url'] ?? '')), '/'),
+                    'api_key' => trim((string)($p['api_key'] ?? '')),
+                    'models' => trim((string)($p['models'] ?? '')),
+                    'enabled' => array_key_exists('enabled', $p) ? (bool)$p['enabled'] : true,
+                ];
+            }
+            $fields[] = 'ai_providers = ?';
+            $vals[] = j_encode($cleanProviders);
+
+            // Keep legacy single-provider columns synced with the first enabled provider
+            $primary = null;
+            foreach ($cleanProviders as $cp) {
+                if ($cp['enabled'] && $cp['api_url'] !== '') { $primary = $cp; break; }
+            }
+            if (!$primary && count($cleanProviders) > 0) $primary = $cleanProviders[0];
+            if ($primary) {
+                if (!array_key_exists('ai_api_url', $b)) { $fields[] = 'ai_api_url = ?'; $vals[] = $primary['api_url']; }
+                if (!array_key_exists('ai_api_key', $b)) { $fields[] = 'ai_api_key = ?'; $vals[] = $primary['api_key']; }
+                if (!array_key_exists('ai_models', $b)) { $fields[] = 'ai_models = ?'; $vals[] = $primary['models']; }
+            }
         }
         if (array_key_exists('zarinpal_sandbox', $b)) { $fields[] = 'zarinpal_sandbox = ?'; $vals[] = $b['zarinpal_sandbox'] ? 1 : 0; }
         $fields[] = 'updated_at = ?'; $vals[] = now_iso();
@@ -1563,37 +1739,116 @@ try {
         $lineOverride = isset($b['line_number']) ? trim((string)$b['line_number']) : null;
         $targetMode = trim((string)($b['target_mode'] ?? 'selected'));
 
-        $recipients = []; // list of ['phone' => string, 'name' => string]
+        $recipients = []; // list of ['phone' => string, 'name' => string, 'days' => string, 'plan' => string]
         $seenPhones = [];
+        $planNamesFa = ['free' => 'رایگان', 'basic' => 'پایه', 'pro' => 'حرفه‌ای'];
 
-        $addRecipient = function (string $phone, string $name = '') use (&$recipients, &$seenPhones) {
+        $addRecipient = function (string $phone, string $name = '', string $days = '', string $plan = '') use (&$recipients, &$seenPhones) {
             $clean = preg_replace('/\D+/', '', $phone);
             if (!preg_match('/^09\d{9}$/', $clean)) return;
             if (isset($seenPhones[$clean])) return;
             $seenPhones[$clean] = true;
-            $recipients[] = ['phone' => $clean, 'name' => trim($name) ?: 'کاربر گرامی'];
+            $recipients[] = [
+                'phone' => $clean,
+                'name' => trim($name) ?: 'کاربر گرامی',
+                'days' => $days,
+                'plan' => $plan,
+            ];
         };
 
         if ($targetMode === 'all') {
-            $stmt = db()->query("SELECT phone, full_name FROM kateb_users WHERE phone IS NOT NULL AND phone != '' ORDER BY created_at DESC");
+            $stmt = db()->query("SELECT phone, full_name, plan_type FROM kateb_users WHERE phone IS NOT NULL AND phone != '' ORDER BY created_at DESC");
             foreach ($stmt->fetchAll() as $row) {
-                $addRecipient((string)$row['phone'], (string)($row['full_name'] ?? ''));
+                $pt = $row['plan_type'] ?: 'free';
+                $addRecipient((string)$row['phone'], (string)($row['full_name'] ?? ''), '', $planNamesFa[$pt] ?? $pt);
             }
         } elseif ($targetMode === 'plan') {
             $planType = trim((string)($b['plan_type'] ?? 'free'));
-            $stmt = db()->prepare("SELECT phone, full_name FROM kateb_users WHERE COALESCE(plan_type, 'free') = ? AND phone IS NOT NULL AND phone != ''");
+            $stmt = db()->prepare("SELECT phone, full_name, plan_type FROM kateb_users WHERE COALESCE(plan_type, 'free') = ? AND phone IS NOT NULL AND phone != ''");
             $stmt->execute([$planType]);
             foreach ($stmt->fetchAll() as $row) {
-                $addRecipient((string)$row['phone'], (string)($row['full_name'] ?? ''));
+                $addRecipient((string)$row['phone'], (string)($row['full_name'] ?? ''), '', $planNamesFa[$planType] ?? $planType);
+            }
+        } elseif ($targetMode === 'expired' || $targetMode === 'expiring_soon') {
+            $expiringDays = max(1, min(60, (int)($b['expiring_days'] ?? 3)));
+            $pdo = db();
+            $uStmt = $pdo->query("SELECT id, phone, full_name, plan_type, plan_expires_at, usage_cycle_start FROM kateb_users WHERE phone IS NOT NULL AND phone != '' ORDER BY created_at DESC");
+            $uRows = $uStmt->fetchAll();
+
+            // Latest paid order per user to also detect users who were auto-downgraded to free after expiry
+            $latestPaidByUser = [];
+            try {
+                $pStmt = $pdo->query("SELECT user_id, plan_id, duration_months, paid_at, created_at FROM plan_orders WHERE status = 'paid' ORDER BY COALESCE(paid_at, created_at) DESC");
+                foreach ($pStmt->fetchAll() as $po) {
+                    if (!isset($latestPaidByUser[$po['user_id']])) {
+                        $latestPaidByUser[$po['user_id']] = $po;
+                    }
+                }
+            } catch (Exception $e) {}
+
+            $now = time();
+            $windowEnd = $now + ($expiringDays * 86400);
+
+            foreach ($uRows as $row) {
+                $pt = $row['plan_type'] ?: 'free';
+                $paidOrder = $latestPaidByUser[$row['id']] ?? null;
+                $rawExp = ($pt !== 'free') ? ($row['plan_expires_at'] ?? null) : null;
+                $expTs = ($rawExp && strpos($rawExp, '0000-00-00') === false) ? strtotime($rawExp) : false;
+                if ($expTs === false || $expTs <= 0) $expTs = null;
+
+                // Derive expiry from latest paid order if missing
+                $effectivePlan = $pt;
+                if ($expTs === null && $paidOrder) {
+                    $baseStr = $paidOrder['paid_at'] ?: $paidOrder['created_at'];
+                    $baseTs = $baseStr ? strtotime($baseStr) : false;
+                    $months = max(1, (int)($paidOrder['duration_months'] ?? 1));
+                    if ($baseTs && $baseTs > 0) {
+                        $expTs = strtotime("+{$months} months", $baseTs);
+                        if ($effectivePlan === 'free') {
+                            $effectivePlan = $paidOrder['plan_id'] ?: 'pro';
+                        }
+                    }
+                } elseif ($pt !== 'free' && $expTs === null && !empty($row['usage_cycle_start'])) {
+                    $cycleTs = strtotime($row['usage_cycle_start']);
+                    if ($cycleTs && $cycleTs > 0) {
+                        $expTs = strtotime('+30 days', $cycleTs);
+                    }
+                }
+
+                if ($expTs === null) continue;
+
+                if ($targetMode === 'expired') {
+                    // Had a paid plan (still marked non-free or has a paid order) and expiry is in the past
+                    if ($expTs < $now && ($pt !== 'free' || $paidOrder !== null)) {
+                        $addRecipient(
+                            (string)$row['phone'],
+                            (string)($row['full_name'] ?? ''),
+                            '0',
+                            $planNamesFa[$effectivePlan] ?? $effectivePlan
+                        );
+                    }
+                } else {
+                    // Active paid plan expiring within the next $expiringDays days
+                    if ($pt !== 'free' && $expTs >= $now && $expTs <= $windowEnd) {
+                        $daysLeft = max(1, (int)ceil(($expTs - $now) / 86400));
+                        $addRecipient(
+                            (string)$row['phone'],
+                            (string)($row['full_name'] ?? ''),
+                            (string)$daysLeft,
+                            $planNamesFa[$pt] ?? $pt
+                        );
+                    }
+                }
             }
         } elseif ($targetMode === 'selected') {
             $userIds = is_array($b['user_ids'] ?? null) ? array_values(array_filter(array_map('strval', $b['user_ids']))) : [];
             if (count($userIds) > 0) {
                 $ph = implode(',', array_fill(0, count($userIds), '?'));
-                $stmt = db()->prepare("SELECT phone, full_name FROM kateb_users WHERE id IN ($ph)");
+                $stmt = db()->prepare("SELECT phone, full_name, plan_type FROM kateb_users WHERE id IN ($ph)");
                 $stmt->execute($userIds);
                 foreach ($stmt->fetchAll() as $row) {
-                    $addRecipient((string)$row['phone'], (string)($row['full_name'] ?? ''));
+                    $pt = $row['plan_type'] ?: 'free';
+                    $addRecipient((string)$row['phone'], (string)($row['full_name'] ?? ''), '', $planNamesFa[$pt] ?? $pt);
                 }
             }
         } elseif ($targetMode === 'custom') {
@@ -1620,8 +1875,8 @@ try {
                 $key = trim((string)$k);
                 if ($key === '') continue;
                 $val = str_replace(
-                    ['{name}', '{phone}'],
-                    [$rcpt['name'], $rcpt['phone']],
+                    ['{name}', '{phone}', '{days}', '{plan}'],
+                    [$rcpt['name'], $rcpt['phone'], $rcpt['days'], $rcpt['plan']],
                     (string)$v
                 );
                 $resolvedAttrs[$key] = $val;
@@ -1657,36 +1912,162 @@ try {
     if ($act === 'admin_templates_list') {
         $stmt = db()->query("SELECT * FROM templates ORDER BY created_at DESC");
         $rows = $stmt->fetchAll();
-        foreach ($rows as &$t) $t['letter_type'] = j_decode($t['letter_type'], []);
+        foreach ($rows as &$t) {
+            $t['letter_type'] = j_decode($t['letter_type'], []);
+            $t['is_approved'] = (bool)((int)($t['is_approved'] ?? 0));
+            $t['rating'] = (float)($t['rating'] ?? 0);
+            $t['rating_count'] = (int)($t['rating_count'] ?? 0);
+            $t['usage_count'] = (int)($t['usage_count'] ?? 0);
+            $ts = !empty($t['created_at']) ? strtotime($t['created_at']) : false;
+            if ($ts && $ts > 0) $t['created_at'] = date('c', $ts);
+        }
         json_out(['data' => $rows, 'total' => count($rows)]);
     }
     if ($act === 'admin_template_approve') {
         db()->prepare("UPDATE templates SET is_approved = 1 WHERE id = ?")->execute([(string)($b['id'] ?? '')]);
         json_out(['success' => true]);
     }
+    if ($act === 'admin_template_update') {
+        $id = trim((string)($b['id'] ?? ''));
+        if (!$id) json_error('شناسه قالب نامعتبر است', 400);
+        $stmt = db()->prepare("SELECT * FROM templates WHERE id = ? LIMIT 1");
+        $stmt->execute([$id]);
+        $existing = $stmt->fetch();
+        if (!$existing) json_error('قالب یافت نشد', 404);
+
+        $fields = [];
+        $vals = [];
+        $letterType = j_decode($existing['letter_type'], []);
+        $letterTypeChanged = false;
+
+        if (array_key_exists('title', $b)) {
+            $newTitle = trim((string)$b['title']);
+            if ($newTitle !== '') {
+                $fields[] = 'title = ?';
+                $vals[] = $newTitle;
+                if (is_array($letterType)) {
+                    $letterType['title'] = $newTitle;
+                    $letterTypeChanged = true;
+                }
+            }
+        }
+        if (array_key_exists('category', $b) && is_array($letterType)) {
+            $newCat = trim((string)$b['category']);
+            if ($newCat !== '') {
+                $letterType['category'] = $newCat;
+                $letterTypeChanged = true;
+            }
+        }
+        if ($letterTypeChanged) {
+            $fields[] = 'letter_type = ?';
+            $vals[] = j_encode($letterType);
+        }
+        if (array_key_exists('sample_content', $b)) {
+            $fields[] = 'sample_content = ?';
+            $vals[] = (string)$b['sample_content'];
+        }
+        if (array_key_exists('is_approved', $b)) {
+            $fields[] = 'is_approved = ?';
+            $vals[] = $b['is_approved'] ? 1 : 0;
+        }
+        if (count($fields) > 0) {
+            $vals[] = $id;
+            db()->prepare("UPDATE templates SET " . implode(', ', $fields) . " WHERE id = ?")->execute($vals);
+        }
+        json_out(['success' => true]);
+    }
     if ($act === 'admin_template_reject') {
         db()->prepare("DELETE FROM templates WHERE id = ?")->execute([(string)($b['id'] ?? '')]);
         json_out(['success' => true]);
     }
+    if ($act === 'admin_templates_bulk_delete') {
+        $ids = is_array($b['ids'] ?? null) ? array_values(array_filter(array_map('strval', $b['ids']))) : [];
+        if (count($ids) === 0) json_error('هیچ قالبی انتخاب نشده است', 400);
+        $ph = implode(',', array_fill(0, count($ids), '?'));
+        $stmt = db()->prepare("DELETE FROM templates WHERE id IN ($ph)");
+        $stmt->execute($ids);
+        json_out(['success' => true, 'deleted' => $stmt->rowCount()]);
+    }
 
     if ($act === 'admin_subs_list') {
-        $stmt = db()->query("SELECT u.id, u.phone, u.full_name, u.plan_type, u.ai_assistant_usage_this_month, u.template_usage_this_month, u.usage_cycle_start, u.plan_expires_at FROM kateb_users u ORDER BY u.created_at DESC LIMIT 50");
+        $pdo = db();
+        $stmt = $pdo->query("SELECT u.id, u.phone, u.full_name, u.plan_type, u.ai_assistant_usage_this_month, u.template_usage_this_month, u.usage_cycle_start, u.plan_expires_at, u.created_at FROM kateb_users u ORDER BY u.created_at DESC");
         $rows = $stmt->fetchAll();
+
+        // Map latest paid order per user so expiry can always be derived from payment date + duration
+        $latestPaidByUser = [];
+        try {
+            $pStmt = $pdo->query("SELECT user_id, plan_id, duration_months, paid_at, created_at FROM plan_orders WHERE status = 'paid' ORDER BY COALESCE(paid_at, created_at) DESC");
+            foreach ($pStmt->fetchAll() as $po) {
+                $puid = $po['user_id'];
+                if (!isset($latestPaidByUser[$puid])) {
+                    $latestPaidByUser[$puid] = $po;
+                }
+            }
+        } catch (Exception $e) {
+            // ignore if plan_orders table is not ready
+        }
+
         $planLimits = ['free' => [3, 10], 'basic' => [20, 30], 'pro' => [80, 120]];
+        $now = time();
         $enriched = [];
         foreach ($rows as $r) {
-            $planId = $r['plan_type'] ?? 'free';
+            $planId = $r['plan_type'] ?: 'free';
             $limits = $planLimits[$planId] ?? $planLimits['free'];
+            $rawExpires = ($planId === 'free') ? null : ($r['plan_expires_at'] ?? null);
+            $expiresTs = ($rawExpires && strpos($rawExpires, '0000-00-00') === false) ? strtotime($rawExpires) : false;
+            if ($expiresTs === false || $expiresTs <= 0) {
+                $expiresTs = null;
+            }
+
+            // Fallback: derive expiry from latest paid order (paid_at + duration_months) or cycle start (+30 days)
+            if ($planId !== 'free' && $expiresTs === null) {
+                $paidOrder = $latestPaidByUser[$r['id']] ?? null;
+                if ($paidOrder) {
+                    $baseStr = $paidOrder['paid_at'] ?: $paidOrder['created_at'];
+                    $baseTs = $baseStr ? strtotime($baseStr) : false;
+                    $months = max(1, (int)($paidOrder['duration_months'] ?? 1));
+                    if ($baseTs && $baseTs > 0) {
+                        $expiresTs = strtotime("+{$months} months", $baseTs);
+                    }
+                } elseif (!empty($r['usage_cycle_start'])) {
+                    $cycleTs = strtotime($r['usage_cycle_start']);
+                    if ($cycleTs && $cycleTs > 0) {
+                        $expiresTs = strtotime('+30 days', $cycleTs);
+                    }
+                }
+                // Backfill derived expiry into kateb_users so future reads & auto-expiry stay consistent
+                if ($expiresTs !== null) {
+                    try {
+                        $pdo->prepare("UPDATE kateb_users SET plan_expires_at = ? WHERE id = ? AND plan_expires_at IS NULL")
+                            ->execute([date('Y-m-d H:i:s', $expiresTs), $r['id']]);
+                    } catch (Exception $e) {}
+                }
+            }
+
+            $daysLeft = null;
+            if ($planId === 'free') {
+                $status = 'free';
+            } elseif ($expiresTs !== null && $expiresTs < $now) {
+                $status = 'expired';
+                $daysLeft = 0;
+            } else {
+                $status = 'active';
+                if ($expiresTs !== null) {
+                    $daysLeft = max(0, (int)ceil(($expiresTs - $now) / 86400));
+                }
+            }
             $enriched[] = [
                 'id' => $r['id'],
                 'plan_id' => $planId,
-                'status' => $planId === 'free' ? 'cancelled' : 'active',
+                'status' => $status,
+                'days_left' => $daysLeft,
                 'ai_assistant_usage' => (int)($r['ai_assistant_usage_this_month'] ?? 0),
                 'template_usage' => (int)($r['template_usage_this_month'] ?? 0),
                 'ai_assistant_limit' => $limits[0],
                 'template_limit' => $limits[1],
                 'started_at' => $r['usage_cycle_start'] ?? null,
-                'expires_at' => $r['plan_expires_at'] ?? null,
+                'expires_at' => $expiresTs !== null ? date('c', $expiresTs) : null,
                 'cycle_start' => $r['usage_cycle_start'] ?? null,
                 'kateb_users' => ['full_name' => $r['full_name'], 'phone' => $r['phone']],
             ];
@@ -1694,23 +2075,31 @@ try {
         json_out(['data' => $enriched]);
     }
     if ($act === 'admin_transactions_list') {
-        $stmt = db()->query("SELECT po.id, po.plan_id, po.amount_toman, po.status, po.authority, po.ref_id, po.created_at, po.paid_at, po.payment_provider, po.product_id, po.bazaar_purchase_id, u.full_name, u.phone FROM plan_orders po JOIN kateb_users u ON po.user_id = u.id ORDER BY po.created_at DESC LIMIT 50");
+        $stmt = db()->query("SELECT po.id, po.user_id, po.plan_id, po.duration_months, po.amount_toman, po.status, po.authority, po.ref_id, po.created_at, po.paid_at, po.payment_provider, po.product_id, po.bazaar_purchase_id, u.full_name, u.phone FROM plan_orders po LEFT JOIN kateb_users u ON po.user_id = u.id ORDER BY po.created_at DESC");
         $rows = $stmt->fetchAll();
         $enriched = [];
         foreach ($rows as $r) {
+            $durationMonths = max(1, (int)($r['duration_months'] ?? 1));
+            $createdTs = !empty($r['created_at']) ? strtotime($r['created_at']) : false;
+            $paidTs = !empty($r['paid_at']) ? strtotime($r['paid_at']) : false;
+            $baseTs = ($r['status'] === 'paid') ? ($paidTs ?: $createdTs) : false;
+            $expiresTs = ($baseTs && $baseTs > 0) ? strtotime("+{$durationMonths} months", $baseTs) : null;
             $enriched[] = [
                 'id' => $r['id'],
+                'user_id' => $r['user_id'],
                 'plan_id' => $r['plan_id'],
+                'duration_months' => $durationMonths,
                 'amount_toman' => (int)$r['amount_toman'],
                 'status' => $r['status'],
                 'authority' => $r['authority'],
                 'ref_id' => $r['ref_id'],
-                'created_at' => $r['created_at'],
-                'paid_at' => $r['paid_at'],
-                'payment_provider' => $r['payment_provider'] ?? 'zarinpal',
+                'created_at' => ($createdTs && $createdTs > 0) ? date('c', $createdTs) : $r['created_at'],
+                'paid_at' => ($paidTs && $paidTs > 0) ? date('c', $paidTs) : null,
+                'expires_at' => $expiresTs ? date('c', $expiresTs) : null,
+                'payment_provider' => $r['payment_provider'] ?: 'zarinpal',
                 'product_id' => $r['product_id'] ?? '',
                 'bazaar_purchase_id' => $r['bazaar_purchase_id'] ?? null,
-                'kateb_users' => ['full_name' => $r['full_name'], 'phone' => $r['phone']],
+                'kateb_users' => ['full_name' => $r['full_name'] ?? '', 'phone' => $r['phone'] ?? ''],
             ];
         }
         json_out(['data' => $enriched]);

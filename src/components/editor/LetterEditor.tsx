@@ -33,8 +33,9 @@ import {
   Table2,
   Trash2,
 } from 'lucide-react';
-import { persianFonts } from '@/services/pdfExport';
+import { persianFonts } from '@/data/fonts';
 import { normalizeRichHtml } from '@/lib/richtext';
+import { usePlanStore } from '@/store/planStore';
 
 const FONT_SIZES = ['12px', '14px', '16px', '18px', '20px', '24px', '28px', '32px', '36px'];
 const LINE_HEIGHTS = ['1.5', '1.75', '2', '2.5', '3'];
@@ -144,6 +145,9 @@ export function LetterEditor({
 }: LetterEditorProps) {
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const planType = usePlanStore((s) => s.planType);
+  const openUpgradeModal = usePlanStore((s) => s.openUpgradeModal);
+  const isPro = planType === 'pro';
 
   const [showColors, setShowColors] = useState(false);
   const [showHighlights, setShowHighlights] = useState(false);
@@ -404,16 +408,24 @@ export function LetterEditor({
             value={persianFonts.some((f) => f.cssFamily === t.fontFamily) ? t.fontFamily : ''}
             onChange={(ev) => {
               const v = ev.target.value;
+              const chosen = persianFonts.find((f) => f.cssFamily === v);
+              if (chosen?.proOnly && !isPro) {
+                openUpgradeModal('pro-font');
+                return;
+              }
               if (v) editor.chain().focus().setFontFamily(v).run();
               else editor.chain().focus().unsetFontFamily().run();
             }}
           >
             <option value="">فونت پیش‌فرض</option>
-            {persianFonts.map((f) => (
-              <option key={f.id} value={f.cssFamily} style={{ fontFamily: f.cssFamily }}>
-                {f.name}
-              </option>
-            ))}
+            {persianFonts.map((f) => {
+              const locked = !!f.proOnly && !isPro;
+              return (
+                <option key={f.id} value={f.cssFamily} style={{ fontFamily: f.cssFamily }}>
+                  {locked ? `🔒 ${f.name} (حرفه‌ای)` : f.name}
+                </option>
+              );
+            })}
           </select>
 
           {/* Font size */}

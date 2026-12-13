@@ -22,6 +22,8 @@ export function UpgradeModal() {
     'no-ai-credits': 'اعتبار استفاده از دستیار هوشمند شما به پایان رسیده است. برای ادامه، طرح خود را ارتقا دهید.',
     'no-template-credits': 'اعتبار استفاده از قالب‌ها به پایان رسیده است. برای ادامه، طرح خود را ارتقا دهید.',
     'pdf-export': 'خروجی PDF فقط در طرح حرفه‌ای در دسترس است.',
+    'pro-signature': 'درج امضای دیجیتال (کشیدن روی صفحه یا بارگذاری تصویر امضا) ویژه کاربران طرح حرفه‌ای است.',
+    'pro-font': 'استفاده از فونت‌های فارسی ویژه و اختصاصی فقط برای کاربران طرح حرفه‌ای فعال است.',
   };
 
   const description = reasonText[upgradeReason] ?? 'برای استفاده از این امکان، طرح خود را ارتقا دهید.';
@@ -33,7 +35,7 @@ export function UpgradeModal() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
           onClick={closeUpgradeModal}
         >
           <motion.div

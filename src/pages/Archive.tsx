@@ -14,10 +14,11 @@ import { useArchiveStore } from '@/store/archiveStore';
 import { useAppStore } from '@/store/appStore';
 import { useProfileStore } from '@/store/profileStore';
 
-type ScoreFilter = 'all' | 'high' | 'medium' | 'low' | 'unscored';
+type ScoreFilter = 'all' | 'manual' | 'high' | 'medium' | 'low' | 'unscored';
 
 const scoreFilters: { id: ScoreFilter; label: string; color: string }[] = [
   { id: 'all', label: 'همه', color: 'bg-slate-100 text-slate-600' },
+  { id: 'manual', label: 'نگارش دستی', color: 'bg-emerald-50 text-emerald-700' },
   { id: 'high', label: 'عالی (۸۰+)', color: 'bg-green-50 text-green-600' },
   { id: 'medium', label: 'متوسط (۶۰-۷۹)', color: 'bg-amber-50 text-amber-600' },
   { id: 'low', label: 'ضعیف (<۶۰)', color: 'bg-red-50 text-red-600' },
@@ -44,16 +45,22 @@ export function Archive() {
 
   const filtered = letters.filter((l) => {
     const matchesQuery = !query || l.title.includes(query) || l.templateTitle.includes(query);
+    if (!matchesQuery) return false;
+    if (scoreFilter === 'all') return true;
+    if (scoreFilter === 'manual') return l.templateId === 'manual';
     const tier = getScoreTier(l.qualityScore);
-    const matchesScore = scoreFilter === 'all' || tier === scoreFilter;
-    return matchesQuery && matchesScore;
+    return tier === scoreFilter;
   });
 
-  // Sort by score descending (unscored at end)
+  // Sort newest-first by default so recently created manual & AI letters appear on top;
+  // when filtering by quality score tier, sort by score descending then newest first.
   const sorted = [...filtered].sort((a, b) => {
-    const sa = a.qualityScore ?? -1;
-    const sb = b.qualityScore ?? -1;
-    return sb - sa;
+    if (scoreFilter === 'high' || scoreFilter === 'medium' || scoreFilter === 'low') {
+      const sa = a.qualityScore ?? -1;
+      const sb = b.qualityScore ?? -1;
+      if (sb !== sa) return sb - sa;
+    }
+    return (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt);
   });
 
   const openLetter = (id: string, content: string) => {
@@ -140,6 +147,11 @@ export function Archive() {
                         {letter.title}
                       </h3>
                       <div className="flex items-center gap-2 mt-1 flex-wrap">
+                        {letter.templateId === 'manual' && (
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+                            نگارش دستی
+                          </span>
+                        )}
                         <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-500">
                           {letter.templateTitle}
                         </span>

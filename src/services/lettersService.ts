@@ -64,6 +64,9 @@ export async function fetchLetters(): Promise<GeneratedLetter[]> {
 }
 
 export async function createLetter(l: GeneratedLetter): Promise<GeneratedLetter | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return null;
+  }
   try {
     const row = letterToRow(l);
     const res = await api.createLetterApi(row);
@@ -74,6 +77,9 @@ export async function createLetter(l: GeneratedLetter): Promise<GeneratedLetter 
 }
 
 export async function updateLetter(id: string, patch: Partial<GeneratedLetter>): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return false;
+  }
   const row: Record<string, unknown> = {};
   if (patch.content !== undefined) row.content = patch.content;
   if (patch.title !== undefined) row.title = patch.title;

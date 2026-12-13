@@ -12,11 +12,11 @@ import DOMPurify from 'dompurify';
 const ALLOWED_TAGS = [
   'p', 'br', 'span', 'div', 'strong', 'b', 'em', 'i', 'u', 's', 'strike',
   'h1', 'h2', 'h3', 'h4', 'ul', 'ol', 'li', 'blockquote', 'hr', 'a',
-  'pre', 'code', 'mark',
+  'pre', 'code', 'mark', 'img',
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'colgroup', 'col',
 ];
 
-const ALLOWED_ATTR = ['style', 'class', 'href', 'target', 'rel', 'colspan', 'rowspan', 'dir', 'data-color'];
+const ALLOWED_ATTR = ['style', 'class', 'href', 'target', 'rel', 'colspan', 'rowspan', 'dir', 'data-color', 'src', 'alt', 'width', 'height'];
 
 /** True when the content contains HTML tags (new rich format). */
 export function looksLikeHtml(value: string): boolean {
@@ -110,6 +110,7 @@ export function sanitizeLetterHtml(html: string): string {
     ALLOWED_TAGS,
     ALLOWED_ATTR,
     ALLOW_DATA_ATTR: false,
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel):|data:image\/(?:png|jpeg|jpg|webp);base64,)/i,
   });
 }
 

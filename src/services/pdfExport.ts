@@ -1,23 +1,9 @@
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import { looksLikeHtml, sanitizeLetterHtml, htmlToPlainText } from '@/lib/richtext';
+import { persianFonts, type PersianFont, type PersianFontId } from '@/data/fonts';
 
-export type PersianFontId = 'vazirmatn' | 'sahel' | 'estedad' | 'gandom' | 'shabnam' | 'tahoma';
-
-export interface PersianFont {
-  id: PersianFontId;
-  name: string;
-  cssFamily: string;
-}
-
-export const persianFonts: PersianFont[] = [
-  { id: 'vazirmatn', name: 'وزیرمتن', cssFamily: 'Vazirmatn' },
-  { id: 'sahel', name: 'ساحل', cssFamily: 'Sahel' },
-  { id: 'estedad', name: 'استعداد', cssFamily: 'Estedad' },
-  { id: 'gandom', name: 'گندم', cssFamily: 'Gandom' },
-  { id: 'shabnam', name: 'شبنم', cssFamily: 'Shabnam' },
-  { id: 'tahoma', name: 'تهوما', cssFamily: 'Tahoma, sans-serif' },
-];
+export { persianFonts, type PersianFont, type PersianFontId };
 
 function getFontFamily(fontId: PersianFontId): string {
   const font = persianFonts.find((f) => f.id === fontId);

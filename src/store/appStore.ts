@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { ChatMessage, LetterType, PageId, DiscoveredLetter } from '@/types';
+import type { ChatMessage, LetterType, LetterCategory, PageId, DiscoveredLetter } from '@/types';
 import type { AIDiscoveryResult } from '@/services/deepseek';
 
 interface AppState {
@@ -103,6 +103,18 @@ interface AppState {
   /** When true, Discovery highlights the voice input control on arrival */
   voicePromptHighlight: boolean;
   setVoicePromptHighlight: (v: boolean) => void;
+
+  /** Selected profile ID for the active letter conversation */
+  selectedProfileId: string | null;
+  setSelectedProfileId: (id: string | null) => void;
+
+  /** Active template category filter (set when clicking a category on Dashboard) */
+  selectedTemplateCategory: LetterCategory | 'all';
+  setSelectedTemplateCategory: (cat: LetterCategory | 'all') => void;
+
+  /** When true, Preview opens straight into the rich editor (used for manual/offline writing) */
+  startPreviewInEditMode: boolean;
+  setStartPreviewInEditMode: (v: boolean) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -204,4 +216,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   setResumingDraft: (v) => set({ resumingDraft: v }),
   voicePromptHighlight: false,
   setVoicePromptHighlight: (v) => set({ voicePromptHighlight: v }),
+  selectedProfileId: null,
+  setSelectedProfileId: (id) => set({ selectedProfileId: id }),
+  selectedTemplateCategory: 'all',
+  setSelectedTemplateCategory: (cat) => set({ selectedTemplateCategory: cat }),
+  startPreviewInEditMode: false,
+  setStartPreviewInEditMode: (v) => set({ startPreviewInEditMode: v }),
 }));

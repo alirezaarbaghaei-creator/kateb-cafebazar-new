@@ -16,6 +16,8 @@ import {
   ThumbsUp,
   FileDown,
   Sparkles,
+  PenTool,
+  Lock,
 } from 'lucide-react';
 import { getItem as storageGet, setItem as storageSet } from '@/lib/safeStorage';
 import { useAppStore } from '@/store/appStore';
@@ -24,10 +26,9 @@ import { useTemplateStore } from '@/store/templateStore';
 import { useProfileStore } from '@/store/profileStore';
 import { usePlanStore } from '@/store/planStore';
 import { WATERMARK_TEXT } from '@/data/plans';
-import { exportToPDF } from '@/services/pdfExport';
 import { isNativeApp } from '@/lib/capacitor';
 import { LetterEditor } from '@/components/editor/LetterEditor';
-import { KatebLoader } from '@/components/KatebLoader';
+import { SignatureModal } from '@/components/SignatureModal';
 import { htmlToPlainText, looksLikeHtml, normalizeRichHtml } from '@/lib/richtext';
 import { anonymizeContent } from '@/services/aiEngine';
 import type { GeneratedLetter } from '@/types';
@@ -41,6 +42,8 @@ export function Preview() {
   const discoveredLetter = useAppStore((s) => s.discoveredLetter);
   const activeLetterType = useAppStore((s) => s.activeLetterType);
   const sourceTemplateId = useAppStore((s) => s.sourceTemplateId);
+  const startPreviewInEditMode = useAppStore((s) => s.startPreviewInEditMode);
+  const setStartPreviewInEditMode = useAppStore((s) => s.setStartPreviewInEditMode);
   const setPreviewUnsaved = useAppStore((s) => s.setPreviewUnsaved);
   const setPreviewSaveHandler = useAppStore((s) => s.setPreviewSaveHandler);
   const navigationBlocked = useAppStore((s) => s.navigationBlocked);
@@ -49,6 +52,7 @@ export function Preview() {
   const cancelNavigation = useAppStore((s) => s.cancelNavigation);
 
   const getLetter = useArchiveStore((s) => s.getLetter);
+  const addLetter = useArchiveStore((s) => s.addLetter);
   const updateLetter = useArchiveStore((s) => s.updateLetter);
 
   const addTemplate = useTemplateStore((s) => s.addTemplate);
@@ -59,12 +63,14 @@ export function Preview() {
   const defaultProfile = profiles.find((p) => p.isDefault) ?? profiles[0];
 
   const hasWatermark = usePlanStore((s) => s.hasWatermark());
+  const planType = usePlanStore((s) => s.planType);
+  const openUpgradeModal = usePlanStore((s) => s.openUpgradeModal);
+  const isPro = planType === 'pro';
 
-  const [isEditing, setIsEditing] = useState(false);
+  const [isEditing, setIsEditing] = useState(startPreviewInEditMode);
   const [editContent, setEditContent] = useState(generatedContent);
   const [title, setTitle] = useState('');
   const [saved, setSaved] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
   const [copied, setCopied] = useState(false);
   const [templateRating, setTemplateRating] = useState(0);
   const [templateSaved, setTemplateSaved] = useState(false);
@@ -77,6 +83,7 @@ export function Preview() {
   const [showRatingPopup, setShowRatingPopup] = useState(false);
   const [popupRating, setPopupRating] = useState(0);
   const [popupSubmitted, setPopupSubmitted] = useState(false);
+  const [showSignatureModal, setShowSignatureModal] = useState(false);
   const ratingPopupKey = activeLetterType ? `kateb_rated_${activeLetterType.id}` : '';
 
   // True once the user confirms an edit while the visible text differs from
@@ -96,22 +103,59 @@ export function Preview() {
   // so comparing against this tells whether anything is still unsaved.
   const originalContentRef = useRef<string | null>(null);
 
+  // Snapshot signature block before opening LetterEditor (TipTap doesn't have an Image node,
+  // so re-attaching the signature on confirm prevents editing text from erasing the user's signature).
+  const preservedSigRef = useRef<string>('');
+
+  const extractSignatureBlock = (html: string): string => {
+    const match = html.match(/<div[^>]*class="kateb-signature-block"[^>]*>[\s\S]*?<\/div>/i);
+    return match ? match[0] : '';
+  };
+
   // Single confirm path for BOTH inline and fullscreen editors: stage the
   // confirmed text and raise the exit guard only when it actually differs
   // from what is persisted. Confirming without changes must NOT prompt.
-  const confirmEdit = (content: string) => {
+  // For manual letters, persist immediately to the archive so edits are
+  // never lost even if the user navigates away without tapping Save.
+  const confirmEdit = async (content: string) => {
+    const finalContent =
+      preservedSigRef.current && !/class="kateb-signature-block"/i.test(content)
+        ? `${content}${preservedSigRef.current}`
+        : content;
+    preservedSigRef.current = '';
     setIsEditing(false);
-    setGeneratedContent(content);
+    setGeneratedContent(finalContent);
+    setEditContent(finalContent);
+
+    const isManual = letter?.templateId === 'manual' || !activeLetterType;
+    if (isManual && editingLetterId) {
+      await updateLetter(editingLetterId, {
+        content: finalContent,
+        title: title || letter?.title || 'مکتوب دستی',
+        status: 'final',
+      });
+      originalContentRef.current = finalContent;
+      setLetter((l) => (l ? { ...l, content: finalContent, title: title || l.title, status: 'final' } : null));
+      setHasUnsavedEdits(false);
+      setPreviewUnsaved(false);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+      return;
+    }
+
     const persisted = originalContentRef.current;
-    if (persisted !== null ? content !== persisted : content !== generatedContent) {
+    if (persisted !== null ? finalContent !== persisted : finalContent !== generatedContent) {
       setHasUnsavedEdits(true);
     }
   };
 
   useEffect(() => {
-    setIsLoading(true);
-    const timer = setTimeout(() => setIsLoading(false), 600);
-    return () => clearTimeout(timer);
+    if (startPreviewInEditMode) {
+      preservedSigRef.current = extractSignatureBlock(generatedContent);
+      setIsEditing(true);
+      setStartPreviewInEditMode(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -150,20 +194,44 @@ export function Preview() {
   }, [activeLetterType, sourceTemplateId, templates]);
 
   const handleSave = async () => {
+    const contentToSave = isEditing ? editContent : generatedContent;
+    const finalTitle = title.trim() || letter?.title || `مکتوب دستی - ${new Date().toLocaleDateString('fa-IR')}`;
+
     if (editingLetterId) {
-      updateLetter(editingLetterId, {
-        content: isEditing ? editContent : generatedContent,
-        title,
+      await updateLetter(editingLetterId, {
+        content: contentToSave,
+        title: finalTitle,
         status: 'final',
       });
-      setLetter((l) => (l ? { ...l, status: 'final' } : null));
-      setSaved(true);
-      // The staged edits are now persisted — clear the exit guard (local flag
-      // and the store flag that gates setPage interception).
-      setHasUnsavedEdits(false);
-      setPreviewUnsaved(false);
-      setTimeout(() => setSaved(false), 2000);
+      setLetter((l) => (l ? { ...l, content: contentToSave, title: finalTitle, status: 'final' } : null));
+    } else {
+      const created = await addLetter({
+        id: crypto.randomUUID(),
+        letterTypeId: activeLetterType?.id ?? 'manual',
+        templateId: activeLetterType ? (sourceTemplateId ?? activeLetterType.id) : 'manual',
+        templateTitle: activeLetterType?.title ?? 'نگارش دستی',
+        profileId: defaultProfile?.id ?? null,
+        title: finalTitle,
+        content: contentToSave,
+        fieldValues: {},
+        status: 'final',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      setEditingLetterId(created.id);
+      setLetter(created);
     }
+
+    setTitle(finalTitle);
+    setGeneratedContent(contentToSave);
+    setEditContent(contentToSave);
+    originalContentRef.current = contentToSave;
+    setSaved(true);
+    // The staged edits are now persisted — clear the exit guard (local flag
+    // and the store flag that gates setPage interception).
+    setHasUnsavedEdits(false);
+    setPreviewUnsaved(false);
+    setTimeout(() => setSaved(false), 2000);
   };
 
   // Persist helper used by the exit dialog ("save & leave"): writes whatever
@@ -315,10 +383,34 @@ export function Preview() {
   const displayContent = isEditing ? editContent : generatedContent;
   const displayHtml = normalizeRichHtml(displayContent);
   const watermarkText = hasWatermark ? WATERMARK_TEXT : '';
+  const hasSignature = /class="kateb-signature-block"|<img\s[^>]*alt="امضا"/i.test(displayHtml);
+  const needsSignature =
+    ['formal', 'semi-formal'].includes(activeLetterType?.tone ?? '') ||
+    ['administrative', 'legal', 'official', 'hr', 'contract', 'pledge', 'agreement', 'financial'].includes(
+      activeLetterType?.category ?? '',
+    ) ||
+    /(امضا|امضاء|با\s*تجدید\s*احترام|با\s*احترام|متعهد|تاییدیه)/i.test(displayContent);
 
-  if (isLoading) {
-    return <KatebLoader title="در حال آماده‌سازی مکتوب..." subtitle="لطفاً چند لحظه صبر کنید" />;
-  }
+  const stripSignatureBlock = (html: string): string =>
+    html.replace(/<div[^>]*class="kateb-signature-block"[^>]*>[\s\S]*?<\/div>/gi, '').trim();
+
+  const handleApplySignature = (dataUrl: string) => {
+    const baseHtml = stripSignatureBlock(normalizeRichHtml(displayContent));
+    const sigBlock = `<div class="kateb-signature-block" style="text-align: left; margin-top: 16px;"><img src="${dataUrl}" alt="امضا" style="max-height: 76px; max-width: 220px; display: inline-block;" /></div>`;
+    const nextContent = `${baseHtml}${sigBlock}`;
+    setGeneratedContent(nextContent);
+    setEditContent(nextContent);
+    setHasUnsavedEdits(true);
+    setShowSignatureModal(false);
+  };
+
+  const handleRemoveSignature = () => {
+    const nextContent = stripSignatureBlock(normalizeRichHtml(displayContent));
+    setGeneratedContent(nextContent);
+    setEditContent(nextContent);
+    setHasUnsavedEdits(true);
+    setShowSignatureModal(false);
+  };
 
   if (!generatedContent) {
     return (
@@ -349,7 +441,10 @@ export function Preview() {
           <div className="flex-1 min-w-0">
             <input
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                setHasUnsavedEdits(true);
+              }}
               placeholder="عنوان مکتوب"
               className="w-full bg-transparent text-base font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none"
             />
@@ -380,7 +475,8 @@ export function Preview() {
           ) : (
             <button
               onClick={() => {
-                setEditContent(generatedContent);
+                preservedSigRef.current = extractSignatureBlock(generatedContent);
+                setEditContent(stripSignatureBlock(generatedContent));
                 setIsEditing(true);
               }}
               className="flex items-center gap-1.5 rounded-xl glass text-slate-600 px-4 py-2.5 text-sm font-semibold hover:text-slate-900 shadow-glass"
@@ -389,6 +485,32 @@ export function Preview() {
               <span className="hidden sm:inline">ویرایش</span>
             </button>
           )}
+          {!isEditing && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!isPro) {
+                  openUpgradeModal('pro-signature');
+                  return;
+                }
+                setShowSignatureModal(true);
+              }}
+              title={!isPro ? 'افزودن امضا (ویژه طرح حرفه‌ای)' : hasSignature ? 'تغییر یا حذف امضا' : 'افزودن امضا'}
+              className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors shadow-glass ${
+                !isPro
+                  ? 'glass text-slate-400 border border-slate-200/80 hover:border-amber-300 hover:text-amber-700'
+                  : hasSignature
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                    : 'glass text-indigo-600 hover:text-indigo-800'
+              }`}
+            >
+              {isPro ? <PenTool className="h-4 w-4" /> : <Lock className="h-4 w-4 text-amber-500" />}
+              <span className="hidden sm:inline">
+                {!isPro ? 'افزودن امضا' : hasSignature ? 'تغییر امضا' : 'افزودن امضا'}
+              </span>
+            </button>
+          )}
+
           <button
             onClick={handleSave}
             className="flex items-center gap-1.5 rounded-xl glass text-slate-600 px-4 py-2.5 text-sm font-semibold hover:text-slate-900 shadow-glass"
@@ -422,6 +544,7 @@ export function Preview() {
                 // Rich (HTML) bodies keep their formatting in PDF — the exporter
                 // appends the watermark itself. Legacy plain text keeps the old path.
                 const pdfContent = looksLikeHtml(rawContent) ? rawContent : getOutputText();
+                const { exportToPDF } = await import('@/services/pdfExport');
                 const result = await exportToPDF(null, title || 'مکتوب', {
                   content: pdfContent,
                   watermark: hasWatermark ? WATERMARK_TEXT : '',
@@ -558,6 +681,60 @@ export function Preview() {
               )}
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Signature suggestion banner when document needs a signature */}
+      {!isEditing && needsSignature && !hasSignature && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 ${
+            isPro
+              ? 'border-indigo-200/70 bg-indigo-50/70'
+              : 'border-amber-200/70 bg-amber-50/60'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white ${
+                isPro ? 'bg-indigo-600' : 'bg-amber-500'
+              }`}
+            >
+              {isPro ? <PenTool className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <p className={`text-xs font-bold ${isPro ? 'text-indigo-900' : 'text-amber-900'}`}>
+                  این مکتوب نیاز به امضا دارد
+                </p>
+                {!isPro && (
+                  <span className="rounded-full bg-amber-200/80 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                    ویژه طرح حرفه‌ای
+                  </span>
+                )}
+              </div>
+              <p className={`text-[11px] truncate ${isPro ? 'text-indigo-700' : 'text-amber-700'}`}>
+                {isPro
+                  ? 'می‌توانید امضای خود را روی صفحه بکشید یا تصویر آن را بارگذاری کنید'
+                  : 'برای درج امضای دیجیتال (کشیدن روی صفحه یا تصویر) طرح خود را به حرفه‌ای ارتقا دهید'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (!isPro) {
+                openUpgradeModal('pro-signature');
+                return;
+              }
+              setShowSignatureModal(true);
+            }}
+            className={`shrink-0 flex items-center gap-1 rounded-xl px-3.5 py-2 text-xs font-semibold text-white transition-colors ${
+              isPro ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-amber-600 hover:bg-amber-700'
+            }`}
+          >
+            {!isPro && <Lock className="h-3.5 w-3.5" />}
+            {isPro ? 'افزودن امضا' : 'ارتقا برای امضا'}
+          </button>
         </div>
       )}
 
@@ -792,6 +969,13 @@ export function Preview() {
           </motion.div>
         )}
       </AnimatePresence>
+      <SignatureModal
+        open={showSignatureModal}
+        hasExistingSignature={hasSignature}
+        onClose={() => setShowSignatureModal(false)}
+        onConfirm={handleApplySignature}
+        onRemove={handleRemoveSignature}
+      />
     </div>
   );
 }

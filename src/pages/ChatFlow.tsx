@@ -40,6 +40,7 @@ import { categoryLabels } from '@/data/templates';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { VoiceMicButton, VoiceRecordingBanner } from '@/components/VoiceRecorderBar';
 import { convertVoiceInputForField, isNumericOrCodeField } from '@/utils/voiceFieldParser';
+import { matchProfileToFields } from '@/utils/profileFieldMatcher';
 import type { GeneratedLetter, LetterField } from '@/types';
 
 export function ChatFlow() {
@@ -74,7 +75,11 @@ export function ChatFlow() {
   const profiles = useProfileStore((s) => s.profiles);
   const updateProfile = useProfileStore((s) => s.updateProfile);
   const addProfile = useProfileStore((s) => s.addProfile);
-  const defaultProfile = profiles.find((p) => p.isDefault) ?? profiles[0];
+  const selectedProfileId = useAppStore((s) => s.selectedProfileId);
+  const defaultProfile =
+    (selectedProfileId ? profiles.find((p) => p.id === selectedProfileId) : undefined) ??
+    profiles.find((p) => p.isDefault) ??
+    profiles[0];
   const addLetter = useArchiveStore((s) => s.addLetter);
   const updateLetter = useArchiveStore((s) => s.updateLetter);
 
@@ -129,6 +134,7 @@ export function ChatFlow() {
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
   const currentFieldRef = useRef<LetterField | undefined>(undefined);
   const currentOptionsRef = useRef<string[]>([]);
+  const transitioningRef = useRef(false);
 
   const applySpokenValue = useCallback((spoken: string, isFinal: boolean) => {
     const field = currentFieldRef.current;
@@ -176,24 +182,18 @@ export function ChatFlow() {
 
   const needsProfile = discoveredLetter?.needsProfile ?? useProfileForLetter ?? true;
 
-  // Build ordered fields list, skipping fields already in profile
-  const orderedFields: LetterField[] = letterType
+  // Build ordered fields list, automatically matching and skipping fields already in the chosen profile
+  const candidateFields: LetterField[] = letterType
     ? [
         ...letterType.fields.filter((f) => f.required),
         ...(includeOptional ? letterType.fields.filter((f) => f.optional) : []),
-      ].filter((f) => {
-        if (f.profileKey && defaultProfile && needsProfile) {
-          const profileVal = defaultProfile.extraFields?.[f.profileKey] ??
-            (f.profileKey === 'fullName' ? defaultProfile.fullName :
-             f.profileKey === 'nationalId' ? defaultProfile.nationalId :
-             f.profileKey === 'employeeCode' ? defaultProfile.employeeCode :
-             f.profileKey === 'organization' ? defaultProfile.organization :
-             f.profileKey === 'jobTitle' ? defaultProfile.jobTitle : '');
-          if (profileVal) return false;
-        }
-        return true;
-      })
+      ]
     : [];
+  const profileMatch =
+    needsProfile && defaultProfile
+      ? matchProfileToFields(candidateFields, defaultProfile)
+      : { matchedValues: {} as Record<string, string>, matchedLabels: [] as string[], matchedCount: 0, totalCount: candidateFields.length, percentage: 0 };
+  const orderedFields: LetterField[] = candidateFields.filter((f) => !profileMatch.matchedValues[f.id]);
 
   // Initialize chat when a new letterType is set (from Discovery or Templates)
   const initializedRef = useRef<string | null>(null);
@@ -228,20 +228,35 @@ export function ChatFlow() {
       setProfileSaveFields([]);
       setSelectedSaveFields(new Set());
 
+      // Pre-fill all fields matched from the chosen profile so they are never asked again
+      for (const [k, v] of Object.entries(profileMatch.matchedValues)) {
+        setFieldValue(k, v);
+      }
+
       setConvState({
         step: 0,
         fields: {
           required: letterType.fields.filter((f) => f.required),
           optional: includeOptional ? letterType.fields.filter((f) => f.optional) : [],
         },
-        collectedValues: {},
+        collectedValues: { ...profileMatch.matchedValues },
         isComplete: false,
       });
 
+      if (profileMatch.matchedCount > 0 && defaultProfile) {
+        addMessage({
+          role: 'assistant',
+          text: `اطلاعات ${profileMatch.matchedCount.toLocaleString('fa-IR')} فیلد (${profileMatch.percentage.toLocaleString('fa-IR')}٪) به‌صورت خودکار از پروفایل «${defaultProfile.fullName}» برداشته شد (${profileMatch.matchedLabels.join('، ')}) و دیگر از شما پرسیده نمی‌شود.`,
+        });
+      }
+
       const firstField = orderedFields[0];
       if (firstField) {
-        const localQ = generateQuestion(firstField, defaultProfile, letterType, {});
+        const localQ = generateQuestion(firstField, defaultProfile, letterType, profileMatch.matchedValues);
         addMessage({ role: 'assistant', text: localQ, fieldId: firstField.id });
+      } else {
+        // 100% of fields were already filled from the profile!
+        void handleGenerate({ ...profileMatch.matchedValues });
       }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [letterType]);
@@ -345,7 +360,7 @@ export function ChatFlow() {
     : [];
 
   const handleSend = (skipped = false) => {
-    if (!currentField) return;
+    if (!currentField || transitioningRef.current) return;
     const currentInput = input;
     const normalizedInput = normalizeUserInput(currentInput);
     const hasValue = hasTextValue(normalizedInput);
@@ -411,7 +426,9 @@ export function ChatFlow() {
       handleGenerate(allValues);
     } else {
       const nextField = orderedFields[step + 1];
+      transitioningRef.current = true;
       setTimeout(() => {
+        transitioningRef.current = false;
         voiceBaseInputRef.current = '';
         setInput('');
         setCachedChatInput('');
@@ -419,7 +436,7 @@ export function ChatFlow() {
         setStep((s) => s + 1);
         const localQ = generateQuestion(nextField, defaultProfile, letterType, allValues);
         addMessage({ role: 'assistant', text: localQ, fieldId: nextField.id });
-      }, 400);
+      }, 200);
     }
   };
 
@@ -650,7 +667,7 @@ export function ChatFlow() {
     : [];
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-12rem)] lg:h-[calc(100dvh-5rem)] min-h-[420px]">
+    <div className="flex flex-col w-full max-w-full overflow-x-hidden h-[calc(100dvh-12rem)] lg:h-[calc(100dvh-5rem)] min-h-[420px]">
       {/* Header */}
       <div className="flex items-center gap-3 pb-4">
         <button
@@ -1141,20 +1158,20 @@ export function ChatFlow() {
           />
 
           {/* Input row */}
-          <div className="flex items-end gap-2">
+          <div className="flex w-full min-w-0 items-end gap-1.5 sm:gap-2">
             {currentField.type === 'date' && (
               <button
                 type="button"
                 onClick={() => setShowDatePicker((v) => !v)}
                 title={showDatePicker ? 'بستن تقویم' : 'باز کردن تقویم'}
                 aria-label={showDatePicker ? 'بستن تقویم' : 'باز کردن تقویم'}
-                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl transition-all ${
+                className={`flex h-10 w-10 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-xl sm:rounded-2xl transition-all ${
                   showDatePicker
                     ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-500/30'
                     : 'glass text-indigo-600 shadow-glass hover:scale-105'
                 }`}
               >
-                <Calendar className="h-5 w-5" />
+                <Calendar className="h-4 w-4 sm:h-5 sm:w-5" />
               </button>
             )}
             <VoiceMicButton
@@ -1192,7 +1209,7 @@ export function ChatFlow() {
                 onBlur={() => setIsComposing(false)}
                 placeholder={currentField.placeholder ?? currentField.label}
                 rows={1}
-                className="flex-1 glass rounded-2xl py-3.5 px-4 text-sm text-right text-slate-900 placeholder:text-slate-400 focus-ring shadow-glass resize-none min-h-[3rem] max-h-32 overflow-y-auto"
+                className="flex-1 min-w-0 w-full glass rounded-xl sm:rounded-2xl py-2.5 sm:py-3.5 px-3 sm:px-4 text-sm text-right text-slate-900 placeholder:text-slate-400 focus-ring shadow-glass resize-none min-h-[2.5rem] sm:min-h-[3rem] max-h-32 overflow-y-auto"
                 dir="rtl"
                 style={{ unicodeBidi: 'plaintext' }}
               />
@@ -1214,11 +1231,11 @@ export function ChatFlow() {
                 placeholder={
                   currentField.type === 'select'
                     ? 'یک گزینه انتخاب کنید یا صوتی بگویید'
-                    : 'تاریخ شمسی (مثلاً ۱۴۰۵/۰۵/۱۵) یا «۲ خرداد»'
+                    : 'تاریخ (مثلاً ۱۴۰۵/۰۵/۱۵ یا ۲ خرداد)'
                 }
                 type="text"
                 disabled={currentField.type === 'select'}
-                className="flex-1 glass rounded-2xl py-3.5 px-4 text-sm text-right text-slate-900 placeholder:text-slate-400 focus-ring shadow-glass disabled:opacity-60"
+                className="flex-1 min-w-0 w-full glass rounded-xl sm:rounded-2xl py-2.5 sm:py-3.5 px-3 sm:px-4 text-sm text-right text-slate-900 placeholder:text-slate-400 focus-ring shadow-glass disabled:opacity-60"
                 dir="rtl"
               />
             )}
@@ -1233,9 +1250,9 @@ export function ChatFlow() {
                 }}
                 title="حذف کل متن"
                 aria-label="حذف کل متن"
-                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl glass text-red-500 hover:bg-red-50 hover:text-red-600 transition-colors shadow-glass"
+                className="flex h-10 w-10 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-xl sm:rounded-2xl glass text-red-500 hover:bg-red-50 hover:text-red-600 transition-colors shadow-glass"
               >
-                <Trash2 className="h-5 w-5" />
+                <Trash2 className="h-4 w-4 sm:h-5 sm:w-5" />
               </button>
             )}
             <button
@@ -1244,17 +1261,18 @@ export function ChatFlow() {
                 handleSend();
               }}
               disabled={!hasInputValue}
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-white hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-500/30 disabled:opacity-40"
+              className="flex h-10 w-10 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-xl sm:rounded-2xl bg-indigo-600 text-white hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-500/30 disabled:opacity-40"
             >
-              {isLastStep ? <CheckCircle2 className="h-5 w-5" /> : <Send className="h-5 w-5" />}
+              {isLastStep ? <CheckCircle2 className="h-4 w-4 sm:h-5 sm:w-5" /> : <Send className="h-4 w-4 sm:h-5 sm:w-5" />}
             </button>
           </div>
-          {!currentField.required && !isLastStep && (
+          {(!currentField.required || currentField.optional) && (
             <button
+              type="button"
               onClick={handleSkip}
-              className="mt-2 text-xs text-slate-400 hover:text-slate-600 transition-colors"
+              className="mt-2 inline-flex items-center gap-1 rounded-lg bg-slate-100/80 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200/80 hover:text-slate-800 transition-colors"
             >
-              این فیلد اختیاری است — رد کردن
+              این فیلد اختیاری است — رد کردن{isLastStep ? ' و ساخت مکتوب' : ''}
             </button>
           )}
         </div>

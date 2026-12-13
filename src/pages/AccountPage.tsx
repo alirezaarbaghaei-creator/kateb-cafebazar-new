@@ -20,8 +20,8 @@ import { PLANS } from '@/data/plans';
 import * as api from '@/lib/api';
 
 /** Shown in the account page. Keep in sync with android/app/build.gradle. */
-const APP_VERSION_LABEL = '1.6.9';
-const APP_BUILD_NUMBER = '16';
+const APP_VERSION_LABEL = '1.7.2';
+const APP_BUILD_NUMBER = '10';
 
 export function AccountPage() {
   const setPage = useAppStore((s) => s.setPage);

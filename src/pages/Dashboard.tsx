@@ -1,4 +1,5 @@
-import { motion } from 'framer-motion';
+import { useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   FileText,
   ArrowLeft,
@@ -22,8 +23,12 @@ import {
   Handshake,
   Mic,
   Star,
+  PenLine,
+  WifiOff,
+  X,
 } from 'lucide-react';
 import { PLANS } from '@/data/plans';
+import { MANUAL_TEMPLATES, type ManualTemplate } from '@/data/manualTemplates';
 import { useAppStore } from '@/store/appStore';
 import { useArchiveStore } from '@/store/archiveStore';
 import { useProfileStore } from '@/store/profileStore';
@@ -57,6 +62,7 @@ const fadeUp = {
 
 export function Dashboard() {
   const setPage = useAppStore((s) => s.setPage);
+  const setSelectedTemplateCategory = useAppStore((s) => s.setSelectedTemplateCategory);
   const setEditingLetterId = useAppStore((s) => s.setEditingLetterId);
   const setGeneratedContent = useAppStore((s) => s.setGeneratedContent);
   const setActiveLetterType = useAppStore((s) => s.setActiveLetterType);
@@ -64,9 +70,11 @@ export function Dashboard() {
   const setIncludeOptional = useAppStore((s) => s.setIncludeOptional);
   const setUseProfileForLetter = useAppStore((s) => s.setUseProfileForLetter);
   const setSourceTemplateId = useAppStore((s) => s.setSourceTemplateId);
+  const setStartPreviewInEditMode = useAppStore((s) => s.setStartPreviewInEditMode);
   const resetChat = useAppStore((s) => s.resetChat);
   const resetFieldValues = useAppStore((s) => s.resetFieldValues);
   const letters = useArchiveStore((s) => s.letters);
+  const addLetter = useArchiveStore((s) => s.addLetter);
   const profiles = useProfileStore((s) => s.profiles);
   const defaultProfile = profiles.find((p) => p.isDefault) ?? profiles[0];
   const templates = useTemplateStore((s) => s.templates);
@@ -92,6 +100,7 @@ export function Dashboard() {
       : 'کاتب شما';
 
   const recentLetters = letters.slice(0, 3);
+  const [showManualModal, setShowManualModal] = useState(false);
   const mostUsedTemplates = [...templates]
     .sort((a, b) => {
       const usageDiff = (b.usageCount ?? 0) - (a.usageCount ?? 0);
@@ -101,6 +110,35 @@ export function Dashboard() {
       return b.createdAt - a.createdAt;
     })
     .slice(0, 4);
+
+  const handleStartManualLetter = async (tpl: ManualTemplate) => {
+    const today = new Date().toLocaleDateString('fa-IR');
+    const starterHtml = tpl.buildHtml(defaultProfile ?? null, today);
+
+    const manualLetter = {
+      id: crypto.randomUUID(),
+      letterTypeId: `manual-${tpl.id}`,
+      templateId: 'manual',
+      templateTitle: tpl.title,
+      profileId: defaultProfile?.id ?? null,
+      title: `${tpl.title} - ${today}`,
+      content: starterHtml,
+      fieldValues: {},
+      status: 'draft' as const,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    setShowManualModal(false);
+    const saved = await addLetter(manualLetter);
+    setActiveLetterType(null);
+    setDiscoveredLetter(null);
+    setSourceTemplateId(null);
+    setEditingLetterId(saved.id);
+    setGeneratedContent(saved.content);
+    setStartPreviewInEditMode(true);
+    setPage('preview');
+  };
 
   const handleQuickUseTemplate = async (template: SavedTemplate) => {
     if (!canUseTemplate) {
@@ -183,6 +221,29 @@ export function Dashboard() {
             </div>
             <ArrowLeft className="h-5 w-5 text-teal-300 transition-transform group-hover:-translate-x-1 shrink-0" />
           </button>
+
+          {/* Manual offline writing button (no AI / no internet needed) */}
+          <button
+            onClick={() => setShowManualModal(true)}
+            className="group mt-3 flex w-full items-center gap-4 rounded-2xl bg-white/5 border border-white/10 p-3.5 backdrop-blur-sm transition-all hover:bg-white/15"
+          >
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 text-white shadow-lg shadow-emerald-500/25 transition-transform group-hover:scale-110">
+              <PenLine className="h-6 w-6" />
+            </div>
+            <div className="flex-1 text-right">
+              <div className="flex items-center gap-2 flex-wrap">
+                <p className="text-sm font-bold text-white">نگارش دستی مکتوب</p>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/20 border border-emerald-300/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                  <WifiOff className="h-3 w-3" />
+                  آفلاین و بدون هوش مصنوعی
+                </span>
+              </div>
+              <p className="text-xs text-teal-200/90 mt-0.5">
+                بدون نیاز به اینترنت و بدون مصرف اعتبار، با ابزارهای ویرایشگر خودتان بنویسید
+              </p>
+            </div>
+            <ArrowLeft className="h-5 w-5 text-teal-300 transition-transform group-hover:-translate-x-1 shrink-0" />
+          </button>
         </div>
       </motion.div>
 
@@ -201,7 +262,10 @@ export function Dashboard() {
               <h3 className="text-sm font-bold text-slate-900">پراستفاده‌ترین قالب‌ها</h3>
             </div>
             <button
-              onClick={() => setPage('templates')}
+              onClick={() => {
+                setSelectedTemplateCategory('all');
+                setPage('templates');
+              }}
               className="flex items-center gap-0.5 text-xs font-medium text-sky-600 hover:text-sky-700"
             >
               مشاهده همه
@@ -263,7 +327,10 @@ export function Dashboard() {
             return (
               <button
                 key={cat.id}
-                onClick={() => setPage('templates')}
+                onClick={() => {
+                  setSelectedTemplateCategory(cat.id);
+                  setPage('templates');
+                }}
                 className="group flex flex-col items-center gap-2 rounded-xl border border-slate-100 bg-white p-3 text-center transition-all hover:border-sky-200 hover:shadow-md"
               >
                 <div
@@ -461,6 +528,77 @@ export function Dashboard() {
           </motion.div>
         </section>
       )}
+      {/* Manual Offline Template Picker Modal */}
+      <AnimatePresence>
+        {showManualModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4"
+            onClick={() => setShowManualModal(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.94, y: 16 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.94, y: 16 }}
+              transition={{ duration: 0.2 }}
+              dir="rtl"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xl max-h-[85vh] flex flex-col rounded-3xl bg-white p-5 sm:p-6 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-md">
+                    <PenLine className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">انتخاب قالب نگارش دستی</h3>
+                    <p className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
+                      <WifiOff className="h-3 w-3 text-emerald-600" />
+                      کاملاً آفلاین، بدون نیاز به اینترنت و بدون مصرف اعتبار
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowManualModal(false)}
+                  aria-label="بستن"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 pr-0.5">
+                {MANUAL_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => void handleStartManualLetter(tpl)}
+                    className="group flex items-start gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-right transition-all hover:border-emerald-300 hover:bg-emerald-50/40 hover:shadow-sm"
+                  >
+                    <div
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br ${tpl.gradient} text-white shadow-sm transition-transform group-hover:scale-105`}
+                    >
+                      <FileText className="h-5 w-5" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p className="text-xs font-bold text-slate-900">{tpl.title}</p>
+                        <span className="rounded-md bg-white border border-slate-200 px-1.5 py-0.5 text-[9px] font-semibold text-slate-500">
+                          {tpl.badge}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">{tpl.subtitle}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

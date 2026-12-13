@@ -31,6 +31,7 @@ import { isOnline } from '@/lib/network';
 import { categoryLabels, categoryColors } from '@/data/templates';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { VoiceMicButton, VoiceRecordingBanner } from '@/components/VoiceRecorderBar';
+import { matchProfileToFields } from '@/utils/profileFieldMatcher';
 import type { LetterType, LetterField, SavedTemplate } from '@/types';
 
 export function Discovery() {
@@ -39,6 +40,7 @@ export function Discovery() {
   const setDiscoveredLetter = useAppStore((s) => s.setDiscoveredLetter);
   const setIncludeOptional = useAppStore((s) => s.setIncludeOptional);
   const setUseProfileForLetter = useAppStore((s) => s.setUseProfileForLetter);
+  const setAppSelectedProfileId = useAppStore((s) => s.setSelectedProfileId);
   const setSourceTemplateId = useAppStore((s) => s.setSourceTemplateId);
 
   const cachedDiscovery = useAppStore((s) => s.cachedDiscovery);
@@ -201,11 +203,19 @@ export function Discovery() {
 
   const handleConfirm = () => {
     if (!result) return;
-    setSelectedProfileId(defaultProfile?.id ?? '');
+    if (profiles.length > 0) {
+      const ranked = profiles
+        .map((p) => ({ p, m: matchProfileToFields(result.fields, p) }))
+        .sort((a, b) => b.m.percentage - a.m.percentage);
+      const best = ranked[0];
+      setSelectedProfileId(best && best.m.matchedCount > 0 ? best.p.id : (defaultProfile?.id ?? ''));
+    } else {
+      setSelectedProfileId('');
+    }
     setShowProfileChoice(true);
   };
 
-  const startConversation = (useProfile: boolean) => {
+  const startConversation = (useProfile: boolean, chosenProfileId: string | null = null) => {
     if (!result) return;
 
     const fields: LetterField[] = result.fields.map((f) => ({
@@ -230,6 +240,7 @@ export function Discovery() {
     setSourceTemplateId(null);
     setActiveLetterType(letterType);
     setUseProfileForLetter(useProfile);
+    setAppSelectedProfileId(useProfile ? chosenProfileId : null);
     setDiscoveredLetter({
       letterType,
       title: `${result.title} - ${new Date().toLocaleDateString('fa-IR')}`,
@@ -380,11 +391,12 @@ export function Discovery() {
           >
             {isAnalyzing ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                {retryCount > 0
-                  ? `تلاش مجدد (${retryCount}/۳)...`
-                  : 'در حال تحلیل با هوش مصنوعی...'}
-                <span className="text-xs opacity-80">این کار ممکن است طول بکشد، لطفاً صبر کنید.</span>
+                <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                <span>
+                  {retryCount > 1
+                    ? `تلاش مجدد (${retryCount.toLocaleString('fa-IR')}/۳)...`
+                    : 'در حال تحلیل... لطفاً صبر کنید'}
+                </span>
               </>
             ) : (
               <>
@@ -440,12 +452,6 @@ export function Discovery() {
                         <span className="flex items-center gap-1 text-[11px] text-slate-400">
                           <Calendar className="h-3 w-3" />
                           {new Date(t.createdAt).toLocaleDateString('fa-IR')}
-                        </span>
-                      )}
-                      {t.creatorName && (
-                        <span className="flex items-center gap-1 text-[11px] text-slate-400">
-                          <PenLine className="h-3 w-3" />
-                          {t.creatorName}
                         </span>
                       )}
                     </div>
@@ -600,71 +606,106 @@ export function Discovery() {
               onClick={(e) => e.stopPropagation()}
             >
               <h3 className="text-lg font-bold text-slate-900 mb-2">انتخاب پروفایل</h3>
-              <p className="text-sm text-slate-500 mb-5 leading-relaxed">
-                می‌خواهید اطلاعات کدام پروفایل در این مکتوب استفاده شود؟
-              </p>
-
-              <div className="space-y-2.5 max-h-[40vh] overflow-y-auto">
-                {profiles.map((p) => (
-                  <button
-                    key={p.id}
-                    onClick={() => setSelectedProfileId(p.id)}
-                    className={`w-full flex items-center gap-3 rounded-2xl p-4 transition-colors text-right ${
-                      selectedProfileId === p.id
-                        ? 'bg-amber-50 hover:bg-amber-100 border-2 border-amber-300'
-                        : 'bg-slate-50 hover:bg-slate-100 border-2 border-slate-200'
-                    }`}
-                  >
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-sky-600 text-white">
-                      <User className="h-5 w-5" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-bold text-slate-900 truncate">{p.fullName}</p>
-                      <p className="text-xs text-slate-500 truncate">
-                        {[p.jobTitle, p.organization].filter(Boolean).join(' · ') || 'بدون سمت'}
+              {(() => {
+                const ranked = result
+                  ? profiles
+                      .map((p) => ({ p, match: matchProfileToFields(result.fields, p) }))
+                      .sort((a, b) => b.match.percentage - a.match.percentage)
+                  : [];
+                const best = ranked[0];
+                return (
+                  <>
+                    {best && best.match.matchedCount > 0 ? (
+                      <div className="mb-4 rounded-2xl bg-emerald-50 border border-emerald-200/80 p-3.5 text-right">
+                        <p className="text-xs font-bold text-emerald-800">
+                          پیشنهاد هوشمند: {best.match.percentage.toLocaleString('fa-IR')}٪ اطلاعات در پروفایل «{best.p.fullName}» موجود است!
+                        </p>
+                        <p className="text-[11px] text-emerald-700 mt-1 leading-relaxed">
+                          با انتخاب این پروفایل، {best.match.matchedCount.toLocaleString('fa-IR')} فیلد از {best.match.totalCount.toLocaleString('fa-IR')} فیلد به‌صورت خودکار برداشته می‌شود و دیگر پرسیده نخواهد شد.
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-sm text-slate-500 mb-4 leading-relaxed">
+                        می‌خواهید اطلاعات کدام پروفایل در این مکتوب استفاده شود؟
                       </p>
-                    </div>
-                    {selectedProfileId === p.id && (
-                      <Check className="h-5 w-5 text-amber-600 shrink-0" />
                     )}
-                  </button>
-                ))}
 
-                <button
-                  onClick={() => setSelectedProfileId('')}
-                  className={`w-full flex items-center gap-3 rounded-2xl p-4 transition-colors text-right ${
-                    selectedProfileId === ''
-                      ? 'bg-amber-50 hover:bg-amber-100 border-2 border-amber-300'
-                      : 'bg-slate-50 hover:bg-slate-100 border-2 border-slate-200'
-                  }`}
-                >
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-200 text-slate-600">
-                    <UserX className="h-5 w-5" />
-                  </div>
-                  <div className="flex-1">
-                    <p className="text-sm font-bold text-slate-900">بدون پروفایل</p>
-                    <p className="text-xs text-slate-500 mt-0.5">تمام اطلاعات به‌صورت دستی وارد می‌شود</p>
-                  </div>
-                  {selectedProfileId === '' && (
-                    <Check className="h-5 w-5 text-amber-600 shrink-0" />
-                  )}
-                </button>
-              </div>
+                    <div className="space-y-2.5 max-h-[42vh] overflow-y-auto">
+                      {ranked.map(({ p, match }) => (
+                        <button
+                          key={p.id}
+                          onClick={() => setSelectedProfileId(p.id)}
+                          className={`w-full flex items-start gap-3 rounded-2xl p-3.5 transition-colors text-right ${
+                            selectedProfileId === p.id
+                              ? 'bg-amber-50 hover:bg-amber-100 border-2 border-amber-300'
+                              : 'bg-slate-50 hover:bg-slate-100 border-2 border-slate-200'
+                          }`}
+                        >
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-sky-600 text-white">
+                            <User className="h-5 w-5" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-sm font-bold text-slate-900 truncate">{p.fullName}</p>
+                              {match.matchedCount > 0 && (
+                                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                  {match.percentage.toLocaleString('fa-IR')}٪ موجود ({match.matchedCount.toLocaleString('fa-IR')} فیلد)
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-500 truncate mt-0.5">
+                              {[p.jobTitle, p.organization].filter(Boolean).join(' · ') || 'بدون سمت'}
+                            </p>
+                            {match.matchedLabels.length > 0 && (
+                              <p className="text-[10px] text-emerald-700 mt-1 truncate">
+                                خودکار پر می‌شود: {match.matchedLabels.join('، ')}
+                              </p>
+                            )}
+                          </div>
+                          {selectedProfileId === p.id && (
+                            <Check className="h-5 w-5 text-amber-600 shrink-0 mt-1" />
+                          )}
+                        </button>
+                      ))}
 
-              <div className="flex gap-3 mt-5">
-                <button
-                  onClick={() => setShowProfileChoice(false)}
-                  className="flex-1 rounded-xl text-slate-500 hover:text-slate-700 py-2.5 text-sm font-medium transition-colors"
-                >
-                  انصراف
-                </button>
-                <button
-                  onClick={() => startConversation(selectedProfileId !== '')}
-                  className="flex-1 rounded-xl bg-amber-600 text-white py-2.5 text-sm font-semibold hover:bg-amber-700 transition-colors shadow-lg shadow-amber-500/30"
-                >
-                  شروع مکالمه
-                </button>
-              </div>
+                      <button
+                        onClick={() => setSelectedProfileId('')}
+                        className={`w-full flex items-center gap-3 rounded-2xl p-3.5 transition-colors text-right ${
+                          selectedProfileId === ''
+                            ? 'bg-amber-50 hover:bg-amber-100 border-2 border-amber-300'
+                            : 'bg-slate-50 hover:bg-slate-100 border-2 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-200 text-slate-600">
+                          <UserX className="h-5 w-5" />
+                        </div>
+                        <div className="flex-1">
+                          <p className="text-sm font-bold text-slate-900">بدون پروفایل</p>
+                          <p className="text-xs text-slate-500 mt-0.5">تمام اطلاعات به‌صورت دستی وارد می‌شود</p>
+                        </div>
+                        {selectedProfileId === '' && (
+                          <Check className="h-5 w-5 text-amber-600 shrink-0" />
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="flex gap-3 mt-5">
+                      <button
+                        onClick={() => setShowProfileChoice(false)}
+                        className="flex-1 rounded-xl text-slate-500 hover:text-slate-700 py-2.5 text-sm font-medium transition-colors"
+                      >
+                        انصراف
+                      </button>
+                      <button
+                        onClick={() => startConversation(selectedProfileId !== '', selectedProfileId || null)}
+                        className="flex-1 rounded-xl bg-amber-600 text-white py-2.5 text-sm font-semibold hover:bg-amber-700 transition-colors shadow-lg shadow-amber-500/30"
+                      >
+                        شروع مکالمه
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </motion.div>
           </motion.div>
         )}

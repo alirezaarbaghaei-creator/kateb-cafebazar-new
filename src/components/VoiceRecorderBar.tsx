@@ -19,7 +19,7 @@ export function VoiceMicButton({
   onClick,
   title,
 }: VoiceMicButtonProps) {
-  const sizeClass = size === 'sm' ? 'h-10 w-10 rounded-xl' : 'h-12 w-12 rounded-2xl';
+  const sizeClass = size === 'sm' ? 'h-10 w-10 rounded-xl' : 'h-10 w-10 sm:h-12 sm:w-12 rounded-xl sm:rounded-2xl';
 
   return (
     <button

@@ -24,6 +24,7 @@ import { useProfileStore } from '@/store/profileStore';
 import { categoryLabels, categoryColors } from '@/data/templates';
 import { renderTemplatePreviewHtml } from '@/lib/richtext';
 import { KatebLoader } from '@/components/KatebLoader';
+import { matchProfileToFields } from '@/utils/profileFieldMatcher';
 import type { SavedTemplate, LetterType, LetterCategory, Profile } from '@/types';
 
 export function Templates() {
@@ -32,6 +33,9 @@ export function Templates() {
   const setDiscoveredLetter = useAppStore((s) => s.setDiscoveredLetter);
   const setIncludeOptional = useAppStore((s) => s.setIncludeOptional);
   const setUseProfileForLetter = useAppStore((s) => s.setUseProfileForLetter);
+  const setAppSelectedProfileId = useAppStore((s) => s.setSelectedProfileId);
+  const selectedTemplateCategory = useAppStore((s) => s.selectedTemplateCategory);
+  const setSelectedTemplateCategory = useAppStore((s) => s.setSelectedTemplateCategory);
   const resetChat = useAppStore((s) => s.resetChat);
   const resetFieldValues = useAppStore((s) => s.resetFieldValues);
   const setSourceTemplateId = useAppStore((s) => s.setSourceTemplateId);
@@ -51,8 +55,12 @@ export function Templates() {
   const incrementTemplate = usePlanStore((s) => s.incrementTemplate);
   const [search, setSearch] = useState('');
   const [previewTemplate, setPreviewTemplate] = useState<SavedTemplate | null>(null);
-  const [activeCategory, setActiveCategory] = useState<LetterCategory | 'all'>('all');
+  const [activeCategory, setActiveCategory] = useState<LetterCategory | 'all'>(selectedTemplateCategory);
   const [profileChoiceTemplate, setProfileChoiceTemplate] = useState<SavedTemplate | null>(null);
+
+  useEffect(() => {
+    setActiveCategory(selectedTemplateCategory);
+  }, [selectedTemplateCategory]);
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
   const [hoveredStar, setHoveredStar] = useState<{ id: string; star: number } | null>(null);
   const [ratedId, setRatedId] = useState<string | null>(null);
@@ -71,7 +79,12 @@ export function Templates() {
     loadTemplates(val);
   };
 
-  const categories = Array.from(new Set(templates.map((t) => t.letterType.category)));
+  const categories = Array.from(
+    new Set([
+      ...(activeCategory !== 'all' ? [activeCategory] : []),
+      ...templates.map((t) => t.letterType.category),
+    ]),
+  );
   const filteredTemplates = activeCategory === 'all'
     ? templates
     : templates.filter((t) => t.letterType.category === activeCategory);
@@ -82,11 +95,12 @@ export function Templates() {
       return;
     }
 
-    const letterType: LetterType = { ...template.letterType, id: crypto.randomUUID() };
-    const needsProfile = letterType.needsProfile ?? true;
-
-    if (needsProfile && profiles.length > 0) {
-      setSelectedProfileId(defaultProfile?.id ?? profiles[0].id ?? '');
+    if (profiles.length > 0) {
+      const ranked = profiles
+        .map((p) => ({ p, m: matchProfileToFields(template.letterType.fields, p) }))
+        .sort((a, b) => b.m.percentage - a.m.percentage);
+      const best = ranked[0];
+      setSelectedProfileId(best && best.m.matchedCount > 0 ? best.p.id : (defaultProfile?.id ?? profiles[0].id ?? ''));
       setProfileChoiceTemplate(template);
       return;
     }
@@ -107,6 +121,7 @@ export function Templates() {
     const letterType: LetterType = { ...template.letterType, id: crypto.randomUUID() };
     setActiveLetterType(letterType);
     setUseProfileForLetter(useProfile);
+    setAppSelectedProfileId(useProfile ? (profile?.id ?? null) : null);
     setDiscoveredLetter({
       letterType,
       title: `${letterType.title} - ${new Date().toLocaleDateString('fa-IR')}`,
@@ -191,7 +206,10 @@ export function Templates() {
       {categories.length > 0 && (
         <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1">
           <button
-            onClick={() => setActiveCategory('all')}
+            onClick={() => {
+              setActiveCategory('all');
+              setSelectedTemplateCategory('all');
+            }}
             className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all ${
               activeCategory === 'all'
                 ? 'bg-slate-900 text-white shadow-lg'
@@ -203,7 +221,10 @@ export function Templates() {
           {categories.map((cat) => (
             <button
               key={cat}
-              onClick={() => setActiveCategory(cat)}
+              onClick={() => {
+                setActiveCategory(cat);
+                setSelectedTemplateCategory(cat);
+              }}
               className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all ${
                 activeCategory === cat
                   ? 'bg-slate-900 text-white shadow-lg'
@@ -289,11 +310,8 @@ export function Templates() {
                       </span>
                     </div>
 
-                    {/* Creator + date + usage count */}
+                    {/* Date + usage count (creator name hidden for privacy) */}
                     <div className="flex items-center gap-3 mt-1.5 text-[10px] text-slate-400 flex-wrap">
-                      {template.creatorName && (
-                        <span>توسط {template.creatorName}</span>
-                      )}
                       <span className="flex items-center gap-0.5">
                         <Clock className="h-3 w-3" />
                         {new Date(template.createdAt).toLocaleDateString('fa-IR')}
@@ -477,56 +495,89 @@ export function Templates() {
               onClick={(e) => e.stopPropagation()}
             >
               <h3 className="text-lg font-bold text-slate-900 mb-2">انتخاب پروفایل</h3>
-              <p className="text-sm text-slate-500 mb-5 leading-relaxed">
-                می‌خواهید اطلاعات کدام پروفایل در این مکتوب استفاده شود؟
-              </p>
-
-              <div className="space-y-2.5 max-h-[40vh] overflow-y-auto">
-                {profiles.map((p) => (
-                  <button
-                    key={p.id}
-                    onClick={() => setSelectedProfileId(p.id)}
-                    className={`w-full flex items-center gap-3 rounded-2xl p-4 transition-colors text-right ${
-                      selectedProfileId === p.id
-                        ? 'bg-amber-50 hover:bg-amber-100 border-2 border-amber-300'
-                        : 'bg-slate-50 hover:bg-slate-100 border-2 border-slate-200'
-                    }`}
-                  >
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-sky-600 text-white">
-                      <User className="h-5 w-5" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-bold text-slate-900 truncate">{p.fullName}</p>
-                      <p className="text-xs text-slate-500 truncate">
-                        {[p.jobTitle, p.organization].filter(Boolean).join(' · ') || 'بدون سمت'}
+              {(() => {
+                const ranked = profiles
+                  .map((p) => ({ p, match: matchProfileToFields(profileChoiceTemplate.letterType.fields, p) }))
+                  .sort((a, b) => b.match.percentage - a.match.percentage);
+                const best = ranked[0];
+                return (
+                  <>
+                    {best && best.match.matchedCount > 0 ? (
+                      <div className="mb-4 rounded-2xl bg-emerald-50 border border-emerald-200/80 p-3.5 text-right">
+                        <p className="text-xs font-bold text-emerald-800">
+                          پیشنهاد هوشمند: {best.match.percentage.toLocaleString('fa-IR')}٪ اطلاعات در پروفایل «{best.p.fullName}» موجود است!
+                        </p>
+                        <p className="text-[11px] text-emerald-700 mt-1 leading-relaxed">
+                          با انتخاب این پروفایل، {best.match.matchedCount.toLocaleString('fa-IR')} فیلد از {best.match.totalCount.toLocaleString('fa-IR')} فیلد به‌صورت خودکار برداشته می‌شود و دیگر پرسیده نخواهد شد.
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-sm text-slate-500 mb-4 leading-relaxed">
+                        می‌خواهید اطلاعات کدام پروفایل در این مکتوب استفاده شود؟
                       </p>
-                    </div>
-                    {selectedProfileId === p.id && (
-                      <Check className="h-5 w-5 text-amber-600 shrink-0" />
                     )}
-                  </button>
-                ))}
 
-                <button
-                  onClick={() => setSelectedProfileId('')}
-                  className={`w-full flex items-center gap-3 rounded-2xl p-4 transition-colors text-right ${
-                    selectedProfileId === ''
-                      ? 'bg-amber-50 hover:bg-amber-100 border-2 border-amber-300'
-                      : 'bg-slate-50 hover:bg-slate-100 border-2 border-slate-200'
-                  }`}
-                >
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-200 text-slate-600">
-                    <UserX className="h-5 w-5" />
-                  </div>
-                  <div className="flex-1">
-                    <p className="text-sm font-bold text-slate-900">بدون پروفایل</p>
-                    <p className="text-xs text-slate-500 mt-0.5">تمام اطلاعات به‌صورت دستی وارد می‌شود</p>
-                  </div>
-                  {selectedProfileId === '' && (
-                    <Check className="h-5 w-5 text-amber-600 shrink-0" />
-                  )}
-                </button>
-              </div>
+                    <div className="space-y-2.5 max-h-[42vh] overflow-y-auto">
+                      {ranked.map(({ p, match }) => (
+                        <button
+                          key={p.id}
+                          onClick={() => setSelectedProfileId(p.id)}
+                          className={`w-full flex items-start gap-3 rounded-2xl p-3.5 transition-colors text-right ${
+                            selectedProfileId === p.id
+                              ? 'bg-amber-50 hover:bg-amber-100 border-2 border-amber-300'
+                              : 'bg-slate-50 hover:bg-slate-100 border-2 border-slate-200'
+                          }`}
+                        >
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-sky-600 text-white">
+                            <User className="h-5 w-5" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-sm font-bold text-slate-900 truncate">{p.fullName}</p>
+                              {match.matchedCount > 0 && (
+                                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                  {match.percentage.toLocaleString('fa-IR')}٪ موجود ({match.matchedCount.toLocaleString('fa-IR')} فیلد)
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-500 truncate mt-0.5">
+                              {[p.jobTitle, p.organization].filter(Boolean).join(' · ') || 'بدون سمت'}
+                            </p>
+                            {match.matchedLabels.length > 0 && (
+                              <p className="text-[10px] text-emerald-700 mt-1 truncate">
+                                خودکار پر می‌شود: {match.matchedLabels.join('، ')}
+                              </p>
+                            )}
+                          </div>
+                          {selectedProfileId === p.id && (
+                            <Check className="h-5 w-5 text-amber-600 shrink-0 mt-1" />
+                          )}
+                        </button>
+                      ))}
+
+                      <button
+                        onClick={() => setSelectedProfileId('')}
+                        className={`w-full flex items-center gap-3 rounded-2xl p-3.5 transition-colors text-right ${
+                          selectedProfileId === ''
+                            ? 'bg-amber-50 hover:bg-amber-100 border-2 border-amber-300'
+                            : 'bg-slate-50 hover:bg-slate-100 border-2 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-200 text-slate-600">
+                          <UserX className="h-5 w-5" />
+                        </div>
+                        <div className="flex-1">
+                          <p className="text-sm font-bold text-slate-900">بدون پروفایل</p>
+                          <p className="text-xs text-slate-500 mt-0.5">تمام اطلاعات به‌صورت دستی وارد می‌شود</p>
+                        </div>
+                        {selectedProfileId === '' && (
+                          <Check className="h-5 w-5 text-amber-600 shrink-0" />
+                        )}
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
 
               <div className="flex gap-3 mt-5">
                 <button
