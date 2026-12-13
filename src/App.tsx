@@ -44,10 +44,12 @@ function AppShell() {
   const currentPage = useAppStore((s) => s.currentPage);
   const setPage = useAppStore((s) => s.setPage);
   const session = useAuthStore((s) => s.session);
+  const user = useAuthStore((s) => s.user);
   const loading = useAuthStore((s) => s.loading);
   const restoreSession = useAuthStore((s) => s.restoreSession);
   const loadDrafts = useDraftsStore((s) => s.loadDrafts);
   const loadProfiles = useProfileStore((s) => s.loadProfiles);
+  const ensureDefaultProfile = useProfileStore((s) => s.ensureDefaultProfile);
   const loadLetters = useArchiveStore((s) => s.loadLetters);
   const loadTemplates = useTemplateStore((s) => s.loadTemplates);
 
@@ -84,13 +86,21 @@ function AppShell() {
   }, []);
 
   useEffect(() => {
-    if (session) {
+    if (!session) return;
+    const syncAll = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        ensureDefaultProfile(user);
+        return;
+      }
       loadDrafts();
-      loadProfiles();
+      loadProfiles().then(() => ensureDefaultProfile(user));
       loadLetters();
       loadTemplates();
-    }
-  }, [session, loadDrafts, loadProfiles, loadLetters, loadTemplates]);
+    };
+    syncAll();
+    window.addEventListener('online', syncAll);
+    return () => window.removeEventListener('online', syncAll);
+  }, [session, user, loadDrafts, loadProfiles, ensureDefaultProfile, loadLetters, loadTemplates]);
 
   // Handle deep links from Capacitor (Android)
   useDeepLinks((url) => {

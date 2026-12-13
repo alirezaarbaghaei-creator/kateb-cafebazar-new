@@ -1907,6 +1907,56 @@ try {
         foreach (['kateb_users' => 'users', 'generated_letters' => 'letters', 'drafts' => 'drafts', 'templates' => 'templates', 'discovery_usage' => 'discovery'] as $table => $key) {
             $stats[$key] = (int)$pdo->query("SELECT COUNT(*) FROM $table")->fetchColumn();
         }
+        $todayStart = date('Y-m-d 00:00:00');
+        $weekStart = date('Y-m-d H:i:s', strtotime('-7 days'));
+        $nowStr = now_iso();
+
+        $st = $pdo->prepare("SELECT COUNT(*) FROM kateb_users WHERE created_at >= ?");
+        $st->execute([$todayStart]);
+        $stats['users_today'] = (int)$st->fetchColumn();
+
+        $st = $pdo->prepare("SELECT COUNT(*) FROM kateb_users WHERE created_at >= ?");
+        $st->execute([$weekStart]);
+        $stats['users_7d'] = (int)$st->fetchColumn();
+
+        $st = $pdo->prepare("SELECT COUNT(*) FROM generated_letters WHERE created_at >= ?");
+        $st->execute([$todayStart]);
+        $stats['letters_today'] = (int)$st->fetchColumn();
+
+        $st = $pdo->prepare("SELECT COUNT(*) FROM generated_letters WHERE created_at >= ?");
+        $st->execute([$weekStart]);
+        $stats['letters_7d'] = (int)$st->fetchColumn();
+
+        $stats['templates_approved'] = (int)$pdo->query("SELECT COUNT(*) FROM templates WHERE is_approved = 1")->fetchColumn();
+        $stats['templates_pending'] = max(0, $stats['templates'] - $stats['templates_approved']);
+
+        $planRows = $pdo->query("SELECT COALESCE(plan_type, 'free') AS pt, plan_expires_at FROM kateb_users")->fetchAll();
+        $plans = ['free' => 0, 'basic' => 0, 'pro' => 0, 'expired' => 0];
+        foreach ($planRows as $pr) {
+            $pt = $pr['pt'] ?: 'free';
+            if ($pt === 'free') {
+                $plans['free']++;
+            } elseif (!empty($pr['plan_expires_at']) && $pr['plan_expires_at'] < $nowStr) {
+                $plans['expired']++;
+            } elseif ($pt === 'pro') {
+                $plans['pro']++;
+            } elseif ($pt === 'basic') {
+                $plans['basic']++;
+            } else {
+                $plans['free']++;
+            }
+        }
+        $stats['plans'] = $plans;
+
+        try {
+            $po = $pdo->query("SELECT COUNT(*) AS cnt, COALESCE(SUM(amount_toman), 0) AS rev FROM plan_orders WHERE status = 'paid'")->fetch();
+            $stats['paid_orders'] = (int)($po['cnt'] ?? 0);
+            $stats['total_revenue'] = (int)($po['rev'] ?? 0);
+        } catch (Exception $e) {
+            $stats['paid_orders'] = 0;
+            $stats['total_revenue'] = 0;
+        }
+
         json_out(['data' => $stats]);
     }
     if ($act === 'admin_templates_list') {

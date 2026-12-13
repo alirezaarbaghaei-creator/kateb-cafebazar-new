@@ -37,6 +37,15 @@ export class OfflineError extends Error {
   }
 }
 
+export class ApiHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
 export async function apiCall(action: string, body?: Record<string, unknown>): Promise<any> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     throw new OfflineError();
@@ -64,7 +73,7 @@ export async function apiCall(action: string, body?: Record<string, unknown>): P
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error ?? `API error ${res.status}`);
+    throw new ApiHttpError(data.error ?? `API error ${res.status}`, res.status);
   }
   return data;
 }
@@ -114,6 +123,22 @@ export async function getMe(): Promise<AppUser | null> {
     return data.user;
   } catch {
     return null;
+  }
+}
+
+export async function getMeDetailed(): Promise<{
+  user: AppUser | null;
+  unauthorized: boolean;
+  networkError: boolean;
+}> {
+  try {
+    const data = await apiCall('me');
+    return { user: data.user ?? null, unauthorized: !data.user, networkError: false };
+  } catch (err) {
+    if (err instanceof ApiHttpError && (err.status === 401 || err.status === 403)) {
+      return { user: null, unauthorized: true, networkError: false };
+    }
+    return { user: null, unauthorized: false, networkError: true };
   }
 }
 
@@ -319,6 +344,20 @@ export interface AdminStats {
   drafts: number;
   templates: number;
   discovery: number;
+  users_today?: number;
+  users_7d?: number;
+  letters_today?: number;
+  letters_7d?: number;
+  templates_approved?: number;
+  templates_pending?: number;
+  paid_orders?: number;
+  total_revenue?: number;
+  plans?: {
+    free: number;
+    basic: number;
+    pro: number;
+    expired: number;
+  };
 }
 
 export async function adminUsersList(): Promise<AdminUserRow[]> {

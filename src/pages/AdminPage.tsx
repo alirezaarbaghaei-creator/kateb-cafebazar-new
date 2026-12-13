@@ -107,7 +107,7 @@ export function AdminPage() {
 
       <AnimatePresence mode="wait">
         <motion.div key={tab} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
-          {tab === 'stats' && <StatsTab stats={stats} />}
+          {tab === 'stats' && <StatsTab stats={stats} users={users} onRefresh={loadStats} onNavigateTab={setTab} />}
           {tab === 'users' && <UsersTab users={users} onReload={loadUsers} />}
           {tab === 'subs' && <SubsTab users={users} onUsersChanged={loadUsers} />}
           {tab === 'transactions' && <TransactionsTab />}
@@ -123,35 +123,224 @@ export function AdminPage() {
 }
 
 // ─── Stats Tab ─────────────────────────────────────────────────
-function StatsTab({ stats }: { stats: AdminStats | null }) {
-  const cards = [
-    { label: 'کاربران', value: stats?.users ?? 0, icon: Users, color: 'from-sky-500 to-sky-600', bg: 'bg-sky-50', text: 'text-sky-600' },
-    { label: 'مکتوب‌ها', value: stats?.letters ?? 0, icon: PenIcon, color: 'from-emerald-500 to-emerald-600', bg: 'bg-emerald-50', text: 'text-emerald-600' },
-    { label: 'پیش‌نویس‌ها', value: stats?.drafts ?? 0, icon: Edit2, color: 'from-amber-500 to-amber-600', bg: 'bg-amber-50', text: 'text-amber-600' },
-    { label: 'قالب‌ها', value: stats?.templates ?? 0, icon: BarChart3, color: 'from-violet-500 to-violet-600', bg: 'bg-violet-50', text: 'text-violet-600' },
-    { label: 'کشف هوشمند', value: stats?.discovery ?? 0, icon: Search, color: 'from-rose-500 to-rose-600', bg: 'bg-rose-50', text: 'text-rose-600' },
+function StatsTab({
+  stats,
+  users,
+  onRefresh,
+  onNavigateTab,
+}: {
+  stats: AdminStats | null;
+  users: AdminUserRow[];
+  onRefresh: () => Promise<void>;
+  onNavigateTab: (t: Tab) => void;
+}) {
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const totalUsers = stats?.users ?? users.length;
+  const totalLetters = stats?.letters ?? 0;
+  const totalTemplates = stats?.templates ?? 0;
+  const pendingTemplates = stats?.templates_pending ?? 0;
+  const approvedTemplates = stats?.templates_approved ?? totalTemplates;
+  const totalRevenue = stats?.total_revenue ?? 0;
+  const paidOrders = stats?.paid_orders ?? 0;
+
+  // Fallback plan counts from users list if older server didn't return stats.plans
+  const planCounts = stats?.plans ?? {
+    pro: users.filter((u) => u.plan_type === 'pro').length,
+    basic: users.filter((u) => u.plan_type === 'basic').length,
+    free: users.filter((u) => !u.plan_type || u.plan_type === 'free').length,
+    expired: 0,
+  };
+  const paidActiveUsers = planCounts.pro + planCounts.basic;
+  const conversionRate = totalUsers > 0 ? ((paidActiveUsers / totalUsers) * 100).toFixed(1) : '0';
+  const avgLettersPerUser = totalUsers > 0 ? (totalLetters / totalUsers).toFixed(1) : '0';
+
+  const planBars = [
+    { label: 'حرفه‌ای فعال (Pro)', count: planCounts.pro, color: 'bg-indigo-600', badge: 'bg-indigo-50 text-indigo-700' },
+    { label: 'پایه فعال (Basic)', count: planCounts.basic, color: 'bg-cyan-500', badge: 'bg-cyan-50 text-cyan-700' },
+    { label: 'رایگان (Free)', count: planCounts.free, color: 'bg-slate-400', badge: 'bg-slate-100 text-slate-600' },
+    { label: 'منقضی‌شده', count: planCounts.expired, color: 'bg-red-400', badge: 'bg-red-50 text-red-600' },
   ];
 
   return (
-    <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-      {cards.map((c) => {
-        const Icon = c.icon;
-        return (
-          <div key={c.label} className="glass rounded-2xl p-5">
-            <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${c.bg} mb-3`}>
-              <Icon className={`h-5 w-5 ${c.text}`} />
+    <div className="space-y-5">
+      {/* Header + refresh */}
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h3 className="text-base font-bold text-slate-900">نمای کلی و آمار سیستم</h3>
+          <p className="text-xs text-slate-500 mt-0.5">خلاصه وضعیت کاربران، مکتوب‌ها، اشتراک‌ها و درآمد</p>
+        </div>
+        <button
+          type="button"
+          disabled={refreshing}
+          onClick={handleRefresh}
+          className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          بروزرسانی آمار
+        </button>
+      </div>
+
+      {/* Primary KPI Grid */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <button
+          type="button"
+          onClick={() => onNavigateTab('users')}
+          className="glass rounded-2xl p-4 sm:p-5 text-right hover:shadow-md transition-all"
+        >
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+              <Users className="h-5 w-5" />
             </div>
-            <p className="text-3xl font-bold text-slate-900">{c.value.toLocaleString('fa-IR')}</p>
-            <p className="text-sm text-slate-500 mt-1">{c.label}</p>
+            {(stats?.users_7d ?? 0) > 0 && (
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700">
+                +{(stats?.users_7d ?? 0).toLocaleString('fa-IR')} هفته اخیر
+              </span>
+            )}
           </div>
-        );
-      })}
+          <p className="text-2xl sm:text-3xl font-bold text-slate-900">{totalUsers.toLocaleString('fa-IR')}</p>
+          <p className="text-xs text-slate-500 mt-1">
+            کل کاربران
+            {(stats?.users_today ?? 0) > 0 && ` · ${(stats?.users_today ?? 0).toLocaleString('fa-IR')} امروز`}
+          </p>
+        </button>
+
+        <div className="glass rounded-2xl p-4 sm:p-5 text-right">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+              <FileText className="h-5 w-5" />
+            </div>
+            {(stats?.letters_7d ?? 0) > 0 && (
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700">
+                +{(stats?.letters_7d ?? 0).toLocaleString('fa-IR')} هفته اخیر
+              </span>
+            )}
+          </div>
+          <p className="text-2xl sm:text-3xl font-bold text-slate-900">{totalLetters.toLocaleString('fa-IR')}</p>
+          <p className="text-xs text-slate-500 mt-1">
+            کل مکتوب‌ها
+            {(stats?.letters_today ?? 0) > 0 && ` · ${(stats?.letters_today ?? 0).toLocaleString('fa-IR')} امروز`}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('transactions')}
+          className="glass rounded-2xl p-4 sm:p-5 text-right hover:shadow-md transition-all"
+        >
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
+              <Receipt className="h-5 w-5" />
+            </div>
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 text-amber-700">
+              {paidOrders.toLocaleString('fa-IR')} پرداخت موفق
+            </span>
+          </div>
+          <p className="text-xl sm:text-2xl font-bold text-slate-900 truncate">
+            {formatToman(totalRevenue)} <span className="text-xs font-medium text-slate-400">ت</span>
+          </p>
+          <p className="text-xs text-slate-500 mt-1">درآمد کل ثبت‌شده</p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('templates')}
+          className="glass rounded-2xl p-4 sm:p-5 text-right hover:shadow-md transition-all"
+        >
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-50 text-violet-600">
+              <BarChart3 className="h-5 w-5" />
+            </div>
+            {pendingTemplates > 0 && (
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-100 text-amber-800">
+                {pendingTemplates.toLocaleString('fa-IR')} در انتظار تأیید
+              </span>
+            )}
+          </div>
+          <p className="text-2xl sm:text-3xl font-bold text-slate-900">{totalTemplates.toLocaleString('fa-IR')}</p>
+          <p className="text-xs text-slate-500 mt-1">
+            کل قالب‌ها · {approvedTemplates.toLocaleString('fa-IR')} منتشرشده
+          </p>
+        </button>
+      </div>
+
+      {/* Distribution & Engagement */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Subscription distribution */}
+        <div className="glass rounded-2xl p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Crown className="h-4 w-4 text-indigo-600" />
+              <h4 className="text-sm font-bold text-slate-900">توزیع اشتراک کاربران</h4>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('subs')}
+              className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
+            >
+              مدیریت اشتراک‌ها ←
+            </button>
+          </div>
+          <div className="space-y-3">
+            {planBars.map((b) => {
+              const pct = totalUsers > 0 ? Math.round((b.count / totalUsers) * 100) : 0;
+              return (
+                <div key={b.label} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700">{b.label}</span>
+                    <span className={`font-semibold px-2 py-0.5 rounded-md text-[11px] ${b.badge}`}>
+                      {b.count.toLocaleString('fa-IR')} نفر ({pct.toLocaleString('fa-IR')}٪)
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${b.color} transition-all duration-500`}
+                      style={{ width: `${Math.max(pct, b.count > 0 ? 3 : 0)}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Activity metrics */}
+        <div className="glass rounded-2xl p-5 space-y-4">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-sky-600" />
+            <h4 className="text-sm font-bold text-slate-900">شاخص‌های فعالیت و تعامل</h4>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="rounded-xl bg-slate-50 border border-slate-100 p-3.5">
+              <p className="text-xs text-slate-500 mb-1">کشف هوشمند (AI)</p>
+              <p className="text-xl font-bold text-slate-900">{(stats?.discovery ?? 0).toLocaleString('fa-IR')}</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 border border-slate-100 p-3.5">
+              <p className="text-xs text-slate-500 mb-1">پیش‌نویس‌های فعال</p>
+              <p className="text-xl font-bold text-slate-900">{(stats?.drafts ?? 0).toLocaleString('fa-IR')}</p>
+            </div>
+            <div className="rounded-xl bg-indigo-50/60 border border-indigo-100 p-3.5">
+              <p className="text-xs text-indigo-700 mb-1">نرخ اشتراک پولی</p>
+              <p className="text-xl font-bold text-indigo-800">{conversionRate}٪</p>
+            </div>
+            <div className="rounded-xl bg-emerald-50/60 border border-emerald-100 p-3.5">
+              <p className="text-xs text-emerald-700 mb-1">میانگین مکتوب / کاربر</p>
+              <p className="text-xl font-bold text-emerald-800">{avgLettersPerUser}</p>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   );
-}
-
-function PenIcon(props: { className?: string }) {
-  return <Edit2 {...props} />;
 }
 
 // ─── Users Tab ─────────────────────────────────────────────────

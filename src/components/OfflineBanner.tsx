@@ -2,8 +2,14 @@ import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { WifiOff, Wifi } from 'lucide-react';
 import { isOnline } from '@/lib/network';
+import { useAppStore } from '@/store/appStore';
+
+// Pages that actively require internet (AI chat/discovery, loading online templates, payments/admin).
+// Offline-capable pages (dashboard, manual preview/editor, archive, profiles, drafts) stay quiet.
+const ONLINE_REQUIRED_PAGES = new Set<string>(['discovery', 'chat', 'templates', 'pricing', 'admin']);
 
 export function OfflineBanner() {
+  const currentPage = useAppStore((s) => s.currentPage);
   const [online, setOnline] = useState(isOnline());
   const [showReconnected, setShowReconnected] = useState(false);
 
@@ -27,9 +33,11 @@ export function OfflineBanner() {
     };
   }, []);
 
+  const showOfflineNotice = !online && ONLINE_REQUIRED_PAGES.has(currentPage);
+
   return (
     <AnimatePresence>
-      {!online && (
+      {showOfflineNotice && (
         <motion.div
           initial={{ opacity: 0, y: -20 }}
           animate={{ opacity: 1, y: 0 }}
@@ -42,7 +50,7 @@ export function OfflineBanner() {
             <p className="text-xs font-bold">اتصال اینترنت برقرار نیست</p>
           </div>
           <p className="text-[11px] text-red-100">
-            لطفاً اتصال اینترنت خود را بررسی کنید و دوباره تلاش کنید.
+            این بخش نیاز به اینترنت دارد؛ برای نگارش آفلاین از «نگارش دستی مکتوب» استفاده کنید.
           </p>
         </motion.div>
       )}

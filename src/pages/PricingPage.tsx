@@ -299,14 +299,17 @@ function PlanCard({
 
 function FeatureComparison({ currentPlan }: { currentPlan: PlanId }) {
   const features = [
-    { label: 'استفاده از دستیار هوشمند', plans: { free: '۳ در ماه', basic: '۲۰ در ماه', pro: '۸۰ در ماه' } },
-    { label: 'استفاده از قالب‌ها', plans: { free: '۱۰ در ماه', basic: '۳۰ در ماه', pro: '۱۲۰ در ماه' } },
-    { label: 'تعداد پروفایل', plans: { free: '۱', basic: '۵', pro: 'نامحدود' } },
-    { label: 'خروجی متن (کپی)', plans: { free: true, basic: true, pro: true } },
-    { label: 'ویرایش متن نهایی', plans: { free: true, basic: true, pro: true } },
-    { label: 'خروجی PDF', plans: { free: true, basic: true, pro: true } },
-    { label: 'بدون واترمارک', plans: { free: false, basic: true, pro: true } },
-    { label: 'پردازش با اولویت', plans: { free: false, basic: false, pro: true } },
+    { label: 'دستیار هوشمند (ماهانه)', plans: { free: '۳ بار', basic: '۲۰ بار', pro: '۸۰ بار' } },
+    { label: 'استفاده از قالب‌ها (ماهانه)', plans: { free: '۱۰ بار', basic: '۳۰ بار', pro: '۱۲۰ بار' } },
+    { label: 'تعداد پروفایل کاربری', plans: { free: '۱', basic: '۵', pro: 'نامحدود' } },
+    { label: 'نگارش دستی آفلاین + ۹ قالب آماده', plans: { free: true, basic: true, pro: true } },
+    { label: 'ویرایش متن، جدول و آرشیو', plans: { free: true, basic: true, pro: true } },
+    { label: 'ورودی صوتی هوشمند فارسی', plans: { free: true, basic: true, pro: true } },
+    { label: 'خروجی PDF', plans: { free: 'با واترمارک', basic: 'بدون واترمارک', pro: 'بدون واترمارک' } },
+    { label: 'درج امضای دیجیتال (ترسیم یا تصویر)', plans: { free: false, basic: false, pro: true } },
+    { label: '۱۰ فونت فارسی اختصاصی و رسمی', plans: { free: false, basic: false, pro: true } },
+    { label: 'خروجی فایل Word قابل ویرایش', plans: { free: false, basic: false, pro: true } },
+    { label: 'پردازش با اولویت بالا', plans: { free: false, basic: false, pro: true } },
   ];
 
   const cols: PlanId[] = ['free', 'basic', 'pro'];

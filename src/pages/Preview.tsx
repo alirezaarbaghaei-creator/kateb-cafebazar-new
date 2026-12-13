@@ -79,6 +79,7 @@ export function Preview() {
   const [letterRatingSaved, setLetterRatingSaved] = useState(false);
   const [ratingHover, setRatingHover] = useState(0);
   const [isExporting, setIsExporting] = useState(false);
+  const [isExportingWord, setIsExportingWord] = useState(false);
   const [pdfMessage, setPdfMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [showRatingPopup, setShowRatingPopup] = useState(false);
   const [popupRating, setPopupRating] = useState(0);
@@ -582,6 +583,61 @@ export function Preview() {
             ) : (
               <FileDown className="h-5 w-5" />
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              if (!isPro) {
+                openUpgradeModal('pro-word');
+                return;
+              }
+              setIsExportingWord(true);
+              setPdfMessage(null);
+              try {
+                const rawContent = isEditing ? editContent : generatedContent;
+                const { exportToWord } = await import('@/services/wordExport');
+                const result = await exportToWord(rawContent, title || 'مکتوب');
+                if (result.downloaded) {
+                  setPdfMessage({
+                    ok: true,
+                    text: isNativeApp()
+                      ? result.opened
+                        ? 'فایل Word در پوشهٔ Download ذخیره و باز شد'
+                        : result.shared
+                          ? 'فایل Word آماده است — از پنجره اشتراک‌گذاری ذخیره یا ارسال کنید'
+                          : 'فایل Word در پوشهٔ Download ذخیره شد'
+                      : 'فایل Word قابل ویرایش دانلود شد',
+                  });
+                } else {
+                  setPdfMessage({ ok: false, text: 'دانلود فایل Word ناموفق بود. دوباره تلاش کنید.' });
+                }
+                maybeShowRatingPopup();
+              } catch (err) {
+                console.error('[word] export failed', err);
+                setPdfMessage({ ok: false, text: 'دانلود فایل Word ناموفق بود. دوباره تلاش کنید.' });
+              } finally {
+                setIsExportingWord(false);
+                setTimeout(() => setPdfMessage(null), 4000);
+              }
+            }}
+            disabled={isExportingWord}
+            aria-label="خروجی Word"
+            title={!isPro ? 'خروجی Word قابل ویرایش (ویژه طرح حرفه‌ای)' : 'دانلود فایل Word قابل ویرایش'}
+            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors disabled:opacity-50 ${
+              isPro
+                ? 'bg-sky-600 text-white hover:bg-sky-700 shadow-lg shadow-sky-500/20'
+                : 'glass text-slate-400 border border-slate-200/80 hover:border-amber-300 hover:text-amber-700 shadow-glass'
+            }`}
+          >
+            {isExportingWord ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : isPro ? (
+              <FileText className="h-4 w-4" />
+            ) : (
+              <Lock className="h-4 w-4 text-amber-500" />
+            )}
+            <span>Word</span>
           </button>
         </div>
       </div>

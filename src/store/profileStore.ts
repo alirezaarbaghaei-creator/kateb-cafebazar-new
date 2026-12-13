@@ -34,6 +34,7 @@ interface ProfileState {
   profiles: Profile[];
   loading: boolean;
   loadProfiles: () => Promise<void>;
+  ensureDefaultProfile: (user: { id: string; full_name?: string; phone?: string } | null) => Promise<void>;
   addProfile: (p: Omit<Profile, 'id' | 'createdAt'>) => Promise<boolean>;
   updateProfile: (id: string, p: Partial<Profile>) => Promise<boolean>;
   deleteProfile: (id: string) => Promise<boolean>;
@@ -67,6 +68,50 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
       }
     } catch {
       set({ profiles: loadCachedProfiles(), loading: false });
+    }
+  },
+
+  ensureDefaultProfile: async (user) => {
+    if (!user?.id) return;
+    const current = get().profiles;
+    const seedKey = `kateb_default_profile_seeded_${user.id}`;
+    if (current.length > 0) {
+      setItem(seedKey, '1');
+      return;
+    }
+    if (getItem(seedKey) === '1') return;
+
+    const fullName = (user.full_name || '').trim() || 'کاربر کاتب';
+    const extraFields: Record<string, string> = {};
+    if (user.phone && user.phone.trim()) {
+      extraFields['شماره تماس'] = user.phone.trim();
+    }
+
+    const baseProfile: Omit<Profile, 'id' | 'createdAt'> = {
+      fullName,
+      nationalId: '',
+      employeeCode: '',
+      organization: '',
+      jobTitle: '',
+      extraFields,
+      isDefault: true,
+    };
+
+    setItem(seedKey, '1');
+    const createdOk = await get().addProfile(baseProfile);
+    if (!createdOk) {
+      // Offline fallback: create locally so user immediately has their default profile
+      const localProfile: Profile = {
+        ...baseProfile,
+        id: crypto.randomUUID(),
+        createdAt: Date.now(),
+      };
+      set((s) => {
+        if (s.profiles.length > 0) return s;
+        const profiles = [localProfile];
+        saveCachedProfiles(profiles);
+        return { profiles };
+      });
     }
   },
 
