@@ -239,14 +239,19 @@ function collectInlineRuns(
     const idx = images.length + 1;
     const rId = `rIdImg${idx}`;
     const fileName = `image${idx}.${decoded.ext === 'png' ? 'png' : 'jpg'}`;
-    // ~175px wide x 64px tall (in EMUs: 1px ≈ 9525 EMU)
+    // Scale signature EMUs proportionally to the user's chosen height on the A4 paper
+    const imgStyle = el.getAttribute('style') || '';
+    const hMatch = /height\s*:\s*([0-9.]+)px/i.exec(imgStyle);
+    const heightPx = hMatch ? Math.max(36, Math.min(180, parseFloat(hMatch[1]))) : 76;
+    const cy = Math.round(heightPx * 9525);
+    const cx = Math.round(cy * 2.4);
     const img: EmbeddedImage = {
       rId,
       fileName,
       ext: decoded.ext,
       bytes: decoded.bytes,
-      cx: 1666875,
-      cy: 609600,
+      cx,
+      cy,
     };
     images.push(img);
     return buildDrawingRunXml(img, idx + 10);

@@ -34,6 +34,7 @@ import {
   renderSignaturesHtml,
   type LetterSignature,
 } from '@/components/SignatureModal';
+import { SignatureCanvasOverlay } from '@/components/SignatureCanvasOverlay';
 import { htmlToPlainText, looksLikeHtml, normalizeRichHtml } from '@/lib/richtext';
 import { anonymizeContent } from '@/services/aiEngine';
 import type { GeneratedLetter } from '@/types';
@@ -91,6 +92,7 @@ export function Preview() {
   const [popupRating, setPopupRating] = useState(0);
   const [popupSubmitted, setPopupSubmitted] = useState(false);
   const [showSignatureModal, setShowSignatureModal] = useState(false);
+  const [selectedSigId, setSelectedSigId] = useState<string | null>(null);
   const ratingPopupKey = activeLetterType ? `kateb_rated_${activeLetterType.id}` : '';
 
   // True once the user confirms an edit while the visible text differs from
@@ -200,8 +202,15 @@ export function Preview() {
     }
   }, [activeLetterType, sourceTemplateId, templates]);
 
+  const getFullContentToSave = () => {
+    if (!isEditing) return generatedContent;
+    return preservedSigRef.current && !/class="kateb-signature-block"/i.test(editContent)
+      ? `${editContent}${preservedSigRef.current}`
+      : editContent;
+  };
+
   const handleSave = async () => {
-    const contentToSave = isEditing ? editContent : generatedContent;
+    const contentToSave = getFullContentToSave();
     const finalTitle = title.trim() || letter?.title || `مکتوب دستی - ${new Date().toLocaleDateString('fa-IR')}`;
 
     if (editingLetterId) {
@@ -242,16 +251,33 @@ export function Preview() {
   };
 
   // Persist helper used by the exit dialog ("save & leave"): writes whatever
-  // is currently confirmed (editContent when still editing, otherwise the
-  // staged generatedContent) without touching UI flags beyond clearing them.
-  // Takes the target id + text as arguments: the dialog may fire after
-  // unmount cleanup cleared editingLetterId, so the values are captured when
-  // the handler is registered, not read from state at call time.
+  // is currently edited/confirmed INCLUDING all signatures and title, even if
+  // no archive id existed yet.
   const persistConfirmedEdits = async (id: string | null, content: string, letterTitle: string) => {
-    if (!id) return;
-    await updateLetter(id, { content, title: letterTitle, status: 'final' });
-    setLetter((l) => (l ? { ...l, content, title: letterTitle, status: 'final' } : null));
+    const finalTitle = letterTitle.trim() || letter?.title || `مکتوب دستی - ${new Date().toLocaleDateString('fa-IR')}`;
+    if (id) {
+      await updateLetter(id, { content, title: finalTitle, status: 'final' });
+      setLetter((l) => (l ? { ...l, content, title: finalTitle, status: 'final' } : null));
+    } else {
+      const created = await addLetter({
+        id: crypto.randomUUID(),
+        letterTypeId: activeLetterType?.id ?? 'manual',
+        templateId: activeLetterType ? (sourceTemplateId ?? activeLetterType.id) : 'manual',
+        templateTitle: activeLetterType?.title ?? 'نگارش دستی',
+        profileId: defaultProfile?.id ?? null,
+        title: finalTitle,
+        content,
+        fieldValues: {},
+        status: 'final',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      setEditingLetterId(created.id);
+      setLetter(created);
+    }
     setGeneratedContent(content);
+    setEditContent(content);
+    originalContentRef.current = content;
     setIsEditing(false);
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
@@ -259,12 +285,9 @@ export function Preview() {
 
   // Register the save handler + mirror the local unsaved flag into the store
   // so setPage() can intercept ANY exit path (bottom nav, sidebar, back).
-  // The id + text are snapshotted when the inputs change, so the dialog's
-  // "save & leave" persists exactly what was confirmed even if unmount
-  // cleanup clears editingLetterId before it fires.
   useEffect(() => {
     const id = editingLetterId;
-    const content = isEditing ? editContent : generatedContent;
+    const content = getFullContentToSave();
     const letterTitle = title;
     setPreviewSaveHandler(() => persistConfirmedEdits(id, content, letterTitle));
     return () => setPreviewSaveHandler(null);
@@ -420,8 +443,16 @@ export function Preview() {
     setGeneratedContent(nextContent);
     setEditContent(nextContent);
     setHasUnsavedEdits(true);
+  };
+
+  const handleAddSignature = (sig: LetterSignature) => {
+    const next = [...currentSignatures, sig];
+    handleSaveSignatures(next);
+    setSelectedSigId(sig.id);
     setShowSignatureModal(false);
   };
+
+  const bodyWithoutSignaturesHtml = stripSignatureBlock(displayHtml);
 
   if (!generatedContent) {
     return (
@@ -881,7 +912,30 @@ export function Preview() {
         </div>
       )}
 
-      {/* Paper */}
+      {/* Subtle on-paper signature manipulation hint */}
+      {!isEditing && hasSignature && (
+        <div className="flex items-center justify-between gap-2 flex-wrap rounded-2xl border border-indigo-100 bg-indigo-50/60 px-4 py-2.5 text-xs">
+          <p className="text-indigo-800">
+            برای جابه‌جایی، <strong>تصویر امضا</strong> را روی صفحه بکشید و برای تغییر اندازه، دستگیره گوشه آن را بکشید.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (!isPro) {
+                openUpgradeModal('pro-signature');
+                return;
+              }
+              setShowSignatureModal(true);
+            }}
+            className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-indigo-600 text-white px-3 py-1.5 text-[11px] font-semibold hover:bg-indigo-700 transition-colors"
+          >
+            <PenTool className="h-3.5 w-3.5" />
+            افزودن امضای دیگر ({currentSignatures.length.toLocaleString('fa-IR')})
+          </button>
+        </div>
+      )}
+
+      {/* Paper (A4 proportions so signature placement matches PDF & Word 1:1) */}
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
@@ -890,7 +944,9 @@ export function Preview() {
       >
         <div
           ref={paperRef}
-          className="paper rounded-2xl w-full max-w-2xl p-4 sm:p-8 md:p-12"
+          onClick={() => setSelectedSigId(null)}
+          style={!isEditing ? { aspectRatio: '210 / 297' } : undefined}
+          className="paper relative rounded-2xl w-full max-w-[794px] p-5 sm:p-10 md:p-14"
         >
           {isEditing ? (
             <LetterEditor
@@ -912,15 +968,29 @@ export function Preview() {
           ) : (
             <>
               <div
-                className="kateb-letter-body text-sm text-slate-800 leading-loose font-sans"
+                className="kateb-letter-body text-sm text-slate-800 leading-loose font-sans min-h-[260px]"
                 dir="rtl"
-                dangerouslySetInnerHTML={{ __html: displayHtml }}
+                dangerouslySetInnerHTML={{ __html: bodyWithoutSignaturesHtml }}
               />
               {watermarkText && (
                 <span className="text-slate-400 text-xs mt-4 block border-t border-slate-200 pt-3">
                   {watermarkText.replace(/^\n+/, '')}
                 </span>
               )}
+              <SignatureCanvasOverlay
+                paperRef={paperRef}
+                signatures={currentSignatures}
+                selectedId={selectedSigId}
+                onSelect={setSelectedSigId}
+                onChange={handleSaveSignatures}
+                onRequestAdd={() => {
+                  if (!isPro) {
+                    openUpgradeModal('pro-signature');
+                    return;
+                  }
+                  setShowSignatureModal(true);
+                }}
+              />
             </>
           )}
         </div>
@@ -1114,9 +1184,9 @@ export function Preview() {
       </AnimatePresence>
       <SignatureModal
         open={showSignatureModal}
-        signatures={currentSignatures}
+        existingCount={currentSignatures.length}
         onClose={() => setShowSignatureModal(false)}
-        onSaveSignatures={handleSaveSignatures}
+        onAddSignature={handleAddSignature}
       />
     </div>
   );

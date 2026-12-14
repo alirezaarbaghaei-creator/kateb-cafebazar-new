@@ -16,7 +16,7 @@ const ALLOWED_TAGS = [
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'colgroup', 'col',
 ];
 
-const ALLOWED_ATTR = ['style', 'class', 'href', 'target', 'rel', 'colspan', 'rowspan', 'dir', 'data-color', 'src', 'alt', 'width', 'height'];
+const ALLOWED_ATTR = ['style', 'class', 'href', 'target', 'rel', 'colspan', 'rowspan', 'dir', 'data-color', 'data-sigs', 'src', 'alt', 'width', 'height'];
 
 /** True when the content contains HTML tags (new rich format). */
 export function looksLikeHtml(value: string): boolean {

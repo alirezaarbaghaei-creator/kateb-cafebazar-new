@@ -442,18 +442,22 @@ export function Sidebar() {
 
   return (
     <>
-      <aside className="hidden lg:flex fixed top-0 right-0 h-screen w-64 flex-col border-l border-slate-200/60 glass z-40">
-        <div className="flex items-center gap-3 px-6 py-6">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-indigo-700 shadow-lg shadow-indigo-500/30">
-            <PenLine className="h-6 w-6 text-white" />
+      <aside className="hidden lg:flex fixed top-0 right-0 h-screen w-64 flex-col border-l border-slate-200/70 glass z-40 overflow-y-auto">
+        <button
+          type="button"
+          onClick={() => setPage('dashboard')}
+          className="flex items-center gap-3 px-6 py-5 text-right hover:bg-white/40 transition-colors shrink-0"
+        >
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-sky-600 shadow-lg shadow-indigo-500/25">
+            <PenLine className="h-5 w-5 text-white" />
           </div>
           <div>
-            <h1 className="text-lg font-bold text-slate-900">کاتب</h1>
-            <p className="text-xs text-slate-500">دستیار هوشمند نگارش</p>
+            <h1 className="text-lg font-bold text-slate-900 leading-tight">کاتب</h1>
+            <p className="text-[11px] text-slate-500">دستیار هوشمند نگارش</p>
           </div>
-        </div>
+        </button>
 
-        <nav className="flex-1 px-3 py-4 space-y-1">
+        <nav className="flex-1 px-3 py-2 space-y-1">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = currentPage === item.id;
@@ -461,48 +465,50 @@ export function Sidebar() {
               <button
                 key={item.id}
                 onClick={() => setPage(item.id)}
-                className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
+                className={`relative w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 ${
                   active
-                    ? 'bg-indigo-50 text-indigo-700 shadow-sm'
-                    : 'text-slate-600 hover:bg-slate-100/60'
+                    ? 'bg-indigo-50/90 text-indigo-700 font-semibold shadow-sm ring-1 ring-indigo-100'
+                    : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900'
                 }`}
               >
-                <Icon className={`h-5 w-5 ${active ? 'text-indigo-600' : 'text-slate-400'}`} />
-                {item.label}
-                {active && <span className="mr-auto h-2 w-2 rounded-full bg-indigo-500" />}
+                {active && (
+                  <span className="absolute right-0 top-1/2 -translate-y-1/2 h-5 w-1 rounded-l-full bg-indigo-600" />
+                )}
+                <Icon className={`h-5 w-5 shrink-0 ${active ? 'text-indigo-600' : 'text-slate-400'}`} />
+                <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="px-3 pb-6 space-y-3">
+        <div className="px-3 pb-5 pt-2 space-y-3 shrink-0">
           <CreditBadge />
 
-          <div className="rounded-2xl bg-gradient-to-br from-indigo-500 to-indigo-700 p-4 text-white">
-            <MessageSquare className="h-6 w-6 mb-2" />
-            <p className="text-sm font-semibold">نگارش مکتوب جدید</p>
-            <p className="text-xs text-indigo-100 mt-1">
-              با هوش مصنوعی در چند مرحله مکتوب خود را بسازید
+          <div className="rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-950 to-indigo-800 p-4 text-white shadow-lg shadow-indigo-950/15">
+            <MessageSquare className="h-5 w-5 mb-2 text-sky-300" />
+            <p className="text-sm font-bold">نگارش مکتوب جدید</p>
+            <p className="text-[11px] text-indigo-100/90 mt-1 leading-relaxed">
+              با هوش مصنوعی یا نگارش دستی آفلاین مکتوب خود را بسازید
             </p>
             <button
               onClick={() => setPage('discovery')}
-              className="mt-3 w-full rounded-lg bg-white/20 hover:bg-white/30 transition-colors py-2 text-xs font-medium"
+              className="mt-3 w-full rounded-xl bg-white/15 hover:bg-white/25 transition-colors py-2 text-xs font-semibold backdrop-blur-sm"
             >
               شروع کنید
             </button>
           </div>
 
           {user && (
-            <div className="rounded-2xl glass p-3 space-y-2">
+            <div className="rounded-2xl glass border border-white/70 p-2.5 space-y-1.5">
               <button
                 onClick={() => setPage(user?.is_admin ? 'admin' : 'account')}
-                className="w-full flex items-center gap-3 text-right hover:bg-slate-100/60 rounded-xl p-2 transition-colors"
+                className="w-full flex items-center gap-2.5 text-right hover:bg-slate-100/70 rounded-xl p-2 transition-colors"
               >
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-slate-700 to-slate-900 text-white text-sm font-bold">
-                  {displayName.charAt(0).toUpperCase()}
+                  {displayName.trim().charAt(0).toUpperCase() || 'ک'}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs font-semibold text-slate-700 truncate">
+                  <p className="text-xs font-semibold text-slate-800 truncate">
                     {displayName}
                   </p>
                   <p className="text-[10px] text-slate-400 truncate">{user?.is_admin ? 'پنل مدیریت' : 'حساب کاربری'}</p>
@@ -512,7 +518,7 @@ export function Sidebar() {
 
               <button
                 onClick={() => signOut()}
-                className="w-full flex items-center gap-2 text-xs text-slate-400 hover:text-red-500 transition-colors px-2 py-1.5 rounded-lg hover:bg-red-50"
+                className="w-full flex items-center gap-2 text-xs text-slate-400 hover:text-red-600 transition-colors px-2.5 py-1.5 rounded-lg hover:bg-red-50"
               >
                 <LogOut className="h-4 w-4" />
                 خروج از حساب
@@ -528,32 +534,34 @@ export function Sidebar() {
 export function BottomNav() {
   const currentPage = useAppStore((s) => s.currentPage);
   const setPage = useAppStore((s) => s.setPage);
-  const navItems = useNavItems();
 
+  // Keep the bottom bar crisp with the 5 core sections on mobile;
+  // Account / Admin panel is always 1 tap away in MobileHeader.
   return (
-    <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 glass border-t border-white/60">
-      <div className="flex items-center justify-around px-2 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-        {navItems.map((item) => {
+    <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/90 backdrop-blur-xl border-t border-slate-200/70 shadow-[0_-4px_20px_rgba(15,23,42,0.05)]">
+      <div className="grid grid-cols-5 items-center px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        {baseNavItems.map((item) => {
           const Icon = item.icon;
           const active = currentPage === item.id;
           return (
             <button
               key={item.id}
+              type="button"
               onClick={() => setPage(item.id)}
-              className="flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl transition-colors"
+              className="flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-colors min-w-0"
             >
               <div
-                className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all duration-200 ${
+                className={`flex h-9 w-11 items-center justify-center rounded-2xl transition-all duration-200 ${
                   active
-                    ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/30 scale-105'
-                    : 'text-slate-400'
+                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/30'
+                    : 'text-slate-400 hover:text-slate-600'
                 }`}
               >
-                <Icon className="h-5 w-5" />
+                <Icon className="h-[19px] w-[19px]" />
               </div>
               <span
-                className={`text-[10px] font-medium ${
-                  active ? 'text-indigo-600' : 'text-slate-400'
+                className={`text-[10px] truncate max-w-full px-1 ${
+                  active ? 'text-indigo-700 font-bold' : 'text-slate-500 font-medium'
                 }`}
               >
                 {item.label}

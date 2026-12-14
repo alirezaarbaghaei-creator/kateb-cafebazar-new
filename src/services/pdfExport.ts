@@ -234,6 +234,121 @@ async function ensureFontsLoaded(_fontFamily: string) {
 }
 
 /**
+ * Computes safe vertical slice ranges `[startY, endY]` on the rasterized canvas
+ * so page breaks ALWAYS land on blank whitespace between lines/paragraphs
+ * instead of slicing a line of Persian text horizontally in half.
+ */
+function computeSmartPageSlices(
+  src: HTMLCanvasElement,
+  usableDevice: number,
+): { sy: number; sh: number }[] {
+  const srcW = src.width;
+  const srcH = src.height;
+  if (srcH <= usableDevice) {
+    return [{ sy: 0, sh: srcH }];
+  }
+
+  const ctx = src.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    // Fallback to fixed slices if 2D context unavailable
+    const out: { sy: number; sh: number }[] = [];
+    for (let y = 0; y < srcH; y += usableDevice) {
+      out.push({ sy: y, sh: Math.min(usableDevice, srcH - y) });
+    }
+    return out;
+  }
+
+  const imgData = ctx.getImageData(0, 0, srcW, srcH).data;
+  const stride = srcW * 4;
+
+  // Count non-white pixels on row y (sample every 2px horizontally for speed)
+  const rowInkCount = (y: number, strictThreshold = 246): number => {
+    let ink = 0;
+    const rowStart = y * stride;
+    for (let x = 0; x < srcW; x += 2) {
+      const idx = rowStart + x * 4;
+      const r = imgData[idx];
+      const g = imgData[idx + 1];
+      const b = imgData[idx + 2];
+      if (r < strictThreshold || g < strictThreshold || b < strictThreshold) {
+        ink++;
+      }
+    }
+    return ink;
+  };
+
+  const slices: { sy: number; sh: number }[] = [];
+  let currentY = 0;
+  const maxSearchUp = Math.min(Math.round(usableDevice * 0.35), 240 * SCALE);
+  const minSliceH = Math.round(usableDevice * 0.4);
+
+  while (currentY < srcH) {
+    const remaining = srcH - currentY;
+    if (remaining <= usableDevice) {
+      // Skip trailing pure-white remainder if it's just empty A4 min-height padding after page 1
+      if (slices.length > 0) {
+        let hasContent = false;
+        for (let y = currentY; y < srcH; y += 3) {
+          if (rowInkCount(y) > 0) {
+            hasContent = true;
+            break;
+          }
+        }
+        if (!hasContent) break;
+      }
+      slices.push({ sy: currentY, sh: remaining });
+      break;
+    }
+
+    const idealEnd = currentY + usableDevice;
+    const minEnd = Math.max(currentY + minSliceH, idealEnd - maxSearchUp);
+
+    // Pass 1: find the lowest clean white gap (at least 4 consecutive blank rows)
+    // scanning upward from idealEnd so we never slice through a text glyph.
+    let cutY: number | null = null;
+    let consecutiveWhite = 0;
+    for (let y = idealEnd; y >= minEnd; y--) {
+      if (rowInkCount(y, 246) === 0) {
+        consecutiveWhite++;
+        if (consecutiveWhite >= 4 * SCALE) {
+          // Cut in the middle of the detected blank gap
+          cutY = y + Math.floor(consecutiveWhite / 2);
+          break;
+        }
+      } else {
+        consecutiveWhite = 0;
+      }
+    }
+
+    // Pass 2 (e.g., inside a bordered table): find a row with zero dark text pixels
+    // (ignoring light gray table borders > 170) or minimum ink.
+    if (cutY === null) {
+      let bestY = idealEnd;
+      let bestInk = Number.POSITIVE_INFINITY;
+      for (let y = idealEnd; y >= minEnd; y--) {
+        const darkInk = rowInkCount(y, 175);
+        if (darkInk === 0) {
+          bestY = y;
+          bestInk = 0;
+          break;
+        }
+        if (darkInk < bestInk) {
+          bestInk = darkInk;
+          bestY = y;
+        }
+      }
+      cutY = bestY;
+    }
+
+    const sh = Math.max(1, cutY - currentY);
+    slices.push({ sy: currentY, sh });
+    currentY = cutY;
+  }
+
+  return slices;
+}
+
+/**
  * Renders a formatted (HTML) letter body to PDF pages via html2canvas so that
  * fonts, sizes, colors, alignment, lists and spacing survive the export.
  * The body is laid out off-screen at A4 width, then sliced into page-sized
@@ -259,6 +374,8 @@ async function exportRichHtmlToPdfBlob(options: PdfExportOptions): Promise<Blob 
     'left:-10000px',
     'top:0',
     `width:${contentCssW}px`,
+    `min-height:${usableHeightCss}px`,
+    'box-sizing:border-box',
     'padding:0',
     'margin:0',
     'background:#ffffff',
@@ -283,16 +400,15 @@ async function exportRichHtmlToPdfBlob(options: PdfExportOptions): Promise<Blob 
       useCORS: true,
     });
 
-    const srcH = src.height;
     const usableDevice = Math.round(usableHeightCss * SCALE);
-    const pageCount = Math.max(1, Math.ceil(srcH / usableDevice));
+    const slices = computeSmartPageSlices(src, usableDevice);
 
     const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pdfW = pdf.internal.pageSize.getWidth();
     const imgW = pdfW;
     const imgH = (PAGE_HEIGHT_PX * imgW) / PAGE_WIDTH_PX;
 
-    for (let p = 0; p < pageCount; p++) {
+    for (let p = 0; p < slices.length; p++) {
       const page = document.createElement('canvas');
       page.width = PAGE_WIDTH_PX * SCALE;
       page.height = PAGE_HEIGHT_PX * SCALE;
@@ -309,18 +425,17 @@ async function exportRichHtmlToPdfBlob(options: PdfExportOptions): Promise<Blob 
         ctx.restore();
       }
 
-      const sy = p * usableDevice;
-      const chunkH = Math.min(usableDevice, srcH - sy);
+      const { sy, sh } = slices[p];
       ctx.drawImage(
         src,
         0,
         sy,
         src.width,
-        chunkH,
+        sh,
         PADDING_X * SCALE,
         PADDING_Y * SCALE,
         src.width,
-        chunkH,
+        sh,
       );
 
       const imgData = page.toDataURL('image/jpeg', 0.92);

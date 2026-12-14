@@ -1,19 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import {
-  PenTool,
-  Upload,
-  Trash2,
-  Check,
-  X,
-  RotateCcw,
-  Plus,
-  AlignRight,
-  AlignCenter,
-  AlignLeft,
-  ArrowUp,
-  ArrowDown,
-} from 'lucide-react';
+import { PenTool, Upload, X, RotateCcw, Plus } from 'lucide-react';
 import { getItem, setItem } from '@/lib/safeStorage';
 
 const SAVED_SIGNATURE_KEY = 'kateb_saved_signature_v1';
@@ -28,10 +15,9 @@ export interface LetterSignature {
   id: string;
   dataUrl: string;
   label: string;
-  height: number; // 44..160 px
-  align: 'right' | 'center' | 'left';
-  marginTop: number; // 0..80 px
-  offsetX: number; // -120..120 px
+  xPct: number; // 0..88 (% from left edge of paper)
+  yPct: number; // 0..92 (% from top edge of paper)
+  height: number; // 36..180 px
 }
 
 function escapeAttr(s: string): string {
@@ -49,25 +35,23 @@ export function renderSignaturesHtml(signatures: LetterSignature[]): string {
       signatures.map((s) => ({
         id: s.id,
         label: s.label,
-        height: s.height,
-        align: s.align,
-        marginTop: s.marginTop,
-        offsetX: s.offsetX,
+        xPct: Math.round(s.xPct * 10) / 10,
+        yPct: Math.round(s.yPct * 10) / 10,
+        height: Math.round(s.height),
       })),
     ),
   );
 
   const itemsHtml = signatures
     .map((s) => {
-      const h = Math.max(40, Math.min(180, Math.round(s.height || 76)));
-      const maxW = Math.round(h * 3);
-      const mt = Math.max(0, Math.min(120, Math.round(s.marginTop || 16)));
-      const ox = Math.max(-160, Math.min(160, Math.round(s.offsetX || 0)));
-      const transformCss = ox !== 0 ? ` transform: translateX(${ox}px);` : '';
+      const h = Math.max(36, Math.min(180, Math.round(s.height || 76)));
+      const x = Math.max(0, Math.min(88, Math.round(s.xPct * 10) / 10));
+      const y = Math.max(0, Math.min(92, Math.round(s.yPct * 10) / 10));
+      const align = x < 33 ? 'left' : x > 60 ? 'right' : 'center';
       const labelHtml = s.label.trim()
-        ? `<div style="font-size: 11px; color: #475569; margin-top: 4px;">${escapeAttr(s.label.trim())}</div>`
+        ? `<div class="kateb-sig-label" style="font-size: 11px; color: #475569; margin-top: 3px; white-space: nowrap;">${escapeAttr(s.label.trim())}</div>`
         : '';
-      return `<div class="kateb-sig-item" style="text-align: ${s.align}; margin-top: ${mt}px;${transformCss}"><div style="display: inline-block; text-align: center;"><img src="${s.dataUrl}" alt="امضا" style="height: ${h}px; max-width: ${maxW}px; width: auto; display: block; margin: 0 auto;" />${labelHtml}</div></div>`;
+      return `<div class="kateb-sig-item" style="position: absolute; left: ${x}%; top: ${y}%; z-index: 10; text-align: ${align};"><img src="${s.dataUrl}" alt="امضا" style="height: ${h}px; width: auto; max-width: ${Math.round(h * 3.2)}px; display: block; margin: 0 auto;" />${labelHtml}</div>`;
     })
     .join('');
 
@@ -75,43 +59,73 @@ export function renderSignaturesHtml(signatures: LetterSignature[]): string {
 }
 
 export function parseSignaturesFromHtml(html: string): LetterSignature[] {
-  if (!html) return [];
-  const blockMatch = html.match(/<div[^>]*class="kateb-signature-block"[^>]*>[\s\S]*?<\/div>\s*$/i)
-    ?? html.match(/<div[^>]*class="kateb-signature-block"[^>]*>[\s\S]*?<\/div>/i);
-  if (!blockMatch) return [];
-
+  if (!html || !/kateb-signature-block/i.test(html)) return [];
   try {
     const parser = new DOMParser();
-    const doc = parser.parseFromString(html, 'text/html');
+    const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html');
     const block = doc.querySelector('.kateb-signature-block');
     if (!block) return [];
 
     const imgs = Array.from(block.querySelectorAll('img'));
     if (imgs.length === 0) return [];
 
-    let metaList: Partial<LetterSignature>[] = [];
+    let metaList: Array<Partial<LetterSignature> & { align?: string }> = [];
     const rawMeta = block.getAttribute('data-sigs');
     if (rawMeta) {
       try {
         const parsed = JSON.parse(rawMeta);
         if (Array.isArray(parsed)) metaList = parsed;
       } catch {
-        // fallback to defaults
+        // ignore invalid metadata
       }
     }
 
-    return imgs.map((img, idx) => {
-      const m = metaList[idx] ?? {};
-      return {
-        id: m.id || `sig-${idx + 1}`,
-        dataUrl: img.getAttribute('src') || '',
-        label: typeof m.label === 'string' ? m.label : '',
-        height: typeof m.height === 'number' ? m.height : 76,
-        align: m.align === 'right' || m.align === 'center' || m.align === 'left' ? m.align : 'left',
-        marginTop: typeof m.marginTop === 'number' ? m.marginTop : 16,
-        offsetX: typeof m.offsetX === 'number' ? m.offsetX : 0,
-      };
-    }).filter((s) => Boolean(s.dataUrl));
+    return imgs
+      .map((img, idx) => {
+        const m = metaList[idx] ?? {};
+        const itemEl = img.closest('.kateb-sig-item') as HTMLElement | null;
+        const itemStyle = itemEl?.getAttribute('style') || '';
+        const imgStyle = img.getAttribute('style') || '';
+
+        const leftMatch = /left\s*:\s*([0-9.]+)%/i.exec(itemStyle);
+        const topMatch = /top\s*:\s*([0-9.]+)%/i.exec(itemStyle);
+        const heightMatch = /height\s*:\s*([0-9.]+)px/i.exec(imgStyle);
+
+        const fallbackX =
+          m.align === 'right' ? 68 : m.align === 'center' ? 40 : idx % 2 === 0 ? 8 : 62;
+        const fallbackY = Math.min(84, 74 + Math.floor(idx / 2) * 10);
+
+        const parsedX = typeof m.xPct === 'number'
+          ? m.xPct
+          : leftMatch
+            ? parseFloat(leftMatch[1])
+            : fallbackX;
+        const parsedY = typeof m.yPct === 'number'
+          ? m.yPct
+          : topMatch
+            ? parseFloat(topMatch[1])
+            : fallbackY;
+        const parsedH = typeof m.height === 'number'
+          ? m.height
+          : heightMatch
+            ? Math.round(parseFloat(heightMatch[1]))
+            : 76;
+
+        const labelEl = itemEl?.querySelector('.kateb-sig-label') as HTMLElement | null;
+        const parsedLabel = typeof m.label === 'string' && m.label.trim()
+          ? m.label
+          : (labelEl?.textContent ?? '').trim();
+
+        return {
+          id: m.id || `sig-${idx + 1}`,
+          dataUrl: img.getAttribute('src') || '',
+          label: parsedLabel,
+          xPct: Number.isFinite(parsedX) ? parsedX : fallbackX,
+          yPct: Number.isFinite(parsedY) ? parsedY : fallbackY,
+          height: Number.isFinite(parsedH) ? parsedH : 76,
+        };
+      })
+      .filter((s) => Boolean(s.dataUrl));
   } catch {
     return [];
   }
@@ -119,22 +133,20 @@ export function parseSignaturesFromHtml(html: string): LetterSignature[] {
 
 interface SignatureModalProps {
   open: boolean;
-  signatures: LetterSignature[];
+  existingCount: number;
   onClose: () => void;
-  onSaveSignatures: (signatures: LetterSignature[]) => void;
+  onAddSignature: (sig: LetterSignature) => void;
 }
 
 export function SignatureModal({
   open,
-  signatures,
+  existingCount,
   onClose,
-  onSaveSignatures,
+  onAddSignature,
 }: SignatureModalProps) {
-  const [draftSigs, setDraftSigs] = useState<LetterSignature[]>([]);
-  const [view, setView] = useState<'list' | 'add'>('add');
   const [tab, setTab] = useState<'draw' | 'upload'>('draw');
   const [penColor, setPenColor] = useState(PEN_COLORS[0].value);
-  const [newLabel, setNewLabel] = useState('');
+  const [label, setLabel] = useState('');
   const [hasDrawn, setHasDrawn] = useState(false);
   const [uploadedUrl, setUploadedUrl] = useState<string>('');
   const [savedSignature, setSavedSignature] = useState<string>('');
@@ -147,25 +159,23 @@ export function SignatureModal({
 
   useEffect(() => {
     if (!open) return;
-    setDraftSigs(signatures);
-    setView(signatures.length > 0 ? 'list' : 'add');
     const prev = getItem(SAVED_SIGNATURE_KEY) || '';
     setSavedSignature(prev);
     setUploadError('');
     setHasDrawn(false);
     setUploadedUrl('');
-    setNewLabel('');
-  }, [open, signatures]);
+    setLabel('');
+  }, [open]);
 
-  // Setup crisp HiDPI canvas when in draw mode
+  // Setup crisp HiDPI canvas when modal opens in draw mode
   useEffect(() => {
-    if (!open || view !== 'add' || tab !== 'draw') return;
+    if (!open || tab !== 'draw') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     const rect = canvas.getBoundingClientRect();
     const w = Math.max(rect.width, 280);
-    const h = Math.max(rect.height, 170);
+    const h = Math.max(rect.height, 175);
     canvas.width = Math.round(w * ratio);
     canvas.height = Math.round(h * ratio);
     const ctx = canvas.getContext('2d');
@@ -178,7 +188,7 @@ export function SignatureModal({
     }
     setHasDrawn(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, view, tab]);
+  }, [open, tab]);
 
   const getCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current!;
@@ -312,55 +322,37 @@ export function SignatureModal({
     return out.toDataURL('image/png');
   };
 
-  const appendSignature = (dataUrl: string) => {
+  const emitNewSignature = (dataUrl: string) => {
     setItem(SAVED_SIGNATURE_KEY, dataUrl);
-    setSavedSignature(dataUrl);
-    const item: LetterSignature = {
+    // Stagger default position nicely near the bottom of the paper so multiple signatures don't overlap
+    const positions = [
+      { xPct: 10, yPct: 78 },
+      { xPct: 58, yPct: 78 },
+      { xPct: 34, yPct: 68 },
+      { xPct: 10, yPct: 62 },
+    ];
+    const pos = positions[existingCount % positions.length];
+    onAddSignature({
       id: `sig-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       dataUrl,
-      label: newLabel.trim(),
+      label: label.trim(),
+      xPct: pos.xPct,
+      yPct: pos.yPct,
       height: 76,
-      align: draftSigs.length % 2 === 0 ? 'left' : 'right',
-      marginTop: 16,
-      offsetX: 0,
-    };
-    setDraftSigs((prev) => [...prev, item]);
-    setNewLabel('');
-    setUploadedUrl('');
-    setHasDrawn(false);
-    setView('list');
-  };
-
-  const handleAddFromCanvasOrUpload = () => {
-    if (tab === 'draw') {
-      if (!canvasRef.current || !hasDrawn) return;
-      appendSignature(trimCanvas(canvasRef.current));
-    } else {
-      if (!uploadedUrl) return;
-      appendSignature(uploadedUrl);
-    }
-  };
-
-  const updateSig = (id: string, patch: Partial<LetterSignature>) => {
-    setDraftSigs((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
-  };
-
-  const removeSig = (id: string) => {
-    setDraftSigs((prev) => prev.filter((s) => s.id !== id));
-  };
-
-  const moveSig = (index: number, delta: -1 | 1) => {
-    const target = index + delta;
-    if (target < 0 || target >= draftSigs.length) return;
-    setDraftSigs((prev) => {
-      const next = [...prev];
-      const [item] = next.splice(index, 1);
-      next.splice(target, 0, item);
-      return next;
     });
   };
 
-  const canAdd = tab === 'draw' ? hasDrawn : Boolean(uploadedUrl);
+  const handleConfirm = () => {
+    if (tab === 'draw') {
+      if (!canvasRef.current || !hasDrawn) return;
+      emitNewSignature(trimCanvas(canvasRef.current));
+    } else {
+      if (!uploadedUrl) return;
+      emitNewSignature(uploadedUrl);
+    }
+  };
+
+  const canSubmit = tab === 'draw' ? hasDrawn : Boolean(uploadedUrl);
 
   return (
     <AnimatePresence>
@@ -378,7 +370,7 @@ export function SignatureModal({
             exit={{ y: 36, opacity: 0 }}
             transition={{ duration: 0.22 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl bg-white p-5 sm:p-6 shadow-2xl max-h-[90vh] overflow-y-auto"
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-white p-5 sm:p-6 shadow-2xl max-h-[90vh] overflow-y-auto"
             dir="rtl"
           >
             {/* Header */}
@@ -389,12 +381,10 @@ export function SignatureModal({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900">
-                    {view === 'list' ? `مدیریت امضاها (${draftSigs.length.toLocaleString('fa-IR')})` : 'افزودن امضای جدید'}
+                    {existingCount > 0 ? 'افزودن امضای جدید' : 'درج امضا در مکتوب'}
                   </h3>
                   <p className="text-xs text-slate-500">
-                    {view === 'list'
-                      ? 'اندازه، محل قرارگیری و عنوان هر امضا را تنظیم کنید'
-                      : 'امضا را روی صفحه بکشید یا تصویر آن را انتخاب کنید'}
+                    پس از درج، می‌توانید امضا را روی صفحه جابه‌جا و تغییر اندازه دهید
                   </p>
                 </div>
               </div>
@@ -407,345 +397,147 @@ export function SignatureModal({
               </button>
             </div>
 
-            {view === 'list' ? (
-              <div className="space-y-4">
-                {draftSigs.length === 0 ? (
-                  <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center">
-                    <p className="text-xs text-slate-500 mb-3">هنوز امضایی روی این مکتوب قرار نگرفته است</p>
-                    <button
-                      type="button"
-                      onClick={() => setView('add')}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 text-white px-4 py-2 text-xs font-semibold hover:bg-indigo-700"
-                    >
-                      <Plus className="h-4 w-4" />
-                      افزودن امضا
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {draftSigs.map((sig, idx) => (
-                      <div key={sig.id} className="rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3">
-                        {/* Preview + reorder/delete */}
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md">
-                            امضای {(idx + 1).toLocaleString('fa-IR')}
-                          </span>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={idx === 0}
-                              onClick={() => moveSig(idx, -1)}
-                              className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-indigo-600 disabled:opacity-35"
-                              title="انتقال به بالا"
-                            >
-                              <ArrowUp className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={idx === draftSigs.length - 1}
-                              onClick={() => moveSig(idx, 1)}
-                              className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-indigo-600 disabled:opacity-35"
-                              title="انتقال به پایین"
-                            >
-                              <ArrowDown className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => removeSig(sig.id)}
-                              className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
-                              title="حذف این امضا"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
+            {/* Tabs */}
+            <div className="grid grid-cols-2 gap-2 rounded-2xl bg-slate-100 p-1 mb-4">
+              <button
+                type="button"
+                onClick={() => setTab('draw')}
+                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-all ${
+                  tab === 'draw' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <PenTool className="h-3.5 w-3.5" />
+                کشیدن روی صفحه
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('upload')}
+                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-all ${
+                  tab === 'upload' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                انتخاب تصویر امضا
+              </button>
+            </div>
 
-                        {/* Live alignment/size mini-preview */}
-                        <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5 overflow-hidden">
-                          <div style={{ textAlign: sig.align, transform: `translateX(${Math.round(sig.offsetX * 0.5)}px)` }}>
-                            <div className="inline-block text-center">
-                              <img
-                                src={sig.dataUrl}
-                                alt="امضا"
-                                style={{ height: `${Math.round(sig.height * 0.72)}px` }}
-                                className="w-auto object-contain mx-auto"
-                              />
-                              {sig.label.trim() && (
-                                <p className="text-[10px] text-slate-500 mt-1">{sig.label}</p>
-                              )}
-                            </div>
-                          </div>
-                        </div>
+            {/* Optional caption */}
+            <div className="mb-3">
+              <input
+                type="text"
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="عنوان زیر امضا (اختیاری، مثلاً: امضای متقاضی)"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-indigo-400"
+              />
+            </div>
 
-                        {/* Label */}
-                        <input
-                          type="text"
-                          value={sig.label}
-                          onChange={(e) => updateSig(sig.id, { label: e.target.value })}
-                          placeholder="عنوان زیر امضا (اختیاری، مثلاً: امضای متقاضی)"
-                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-indigo-400"
-                        />
-
-                        {/* Alignment */}
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-medium text-slate-600">محل افقی:</span>
-                          <div className="flex items-center gap-1">
-                            {[
-                              { id: 'right' as const, label: 'راست', icon: AlignRight },
-                              { id: 'center' as const, label: 'وسط', icon: AlignCenter },
-                              { id: 'left' as const, label: 'چپ', icon: AlignLeft },
-                            ].map((opt) => {
-                              const Icon = opt.icon;
-                              return (
-                                <button
-                                  key={opt.id}
-                                  type="button"
-                                  onClick={() => updateSig(sig.id, { align: opt.id, offsetX: 0 })}
-                                  className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
-                                    sig.align === opt.id
-                                      ? 'bg-indigo-600 text-white'
-                                      : 'bg-white border border-slate-200 text-slate-600 hover:border-indigo-300'
-                                  }`}
-                                >
-                                  <Icon className="h-3.5 w-3.5" />
-                                  {opt.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Size & Position sliders */}
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                          <div>
-                            <div className="flex justify-between text-[10px] text-slate-500 mb-1">
-                              <span>اندازه</span>
-                              <span className="font-semibold text-slate-700">{sig.height}px</span>
-                            </div>
-                            <input
-                              type="range"
-                              min={44}
-                              max={150}
-                              value={sig.height}
-                              onChange={(e) => updateSig(sig.id, { height: Number(e.target.value) })}
-                              className="w-full accent-indigo-600"
-                            />
-                          </div>
-                          <div>
-                            <div className="flex justify-between text-[10px] text-slate-500 mb-1">
-                              <span>فاصله از بالا</span>
-                              <span className="font-semibold text-slate-700">{sig.marginTop}px</span>
-                            </div>
-                            <input
-                              type="range"
-                              min={0}
-                              max={80}
-                              value={sig.marginTop}
-                              onChange={(e) => updateSig(sig.id, { marginTop: Number(e.target.value) })}
-                              className="w-full accent-indigo-600"
-                            />
-                          </div>
-                          <div>
-                            <div className="flex justify-between text-[10px] text-slate-500 mb-1">
-                              <span>جابه‌جایی ریز</span>
-                              <span className="font-semibold text-slate-700" dir="ltr">{sig.offsetX}px</span>
-                            </div>
-                            <input
-                              type="range"
-                              min={-120}
-                              max={120}
-                              value={sig.offsetX}
-                              onChange={(e) => updateSig(sig.id, { offsetX: Number(e.target.value) })}
-                              className="w-full accent-indigo-600"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
+            {/* Quick reuse previously saved signature */}
+            {savedSignature && (
+              <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-indigo-100 bg-indigo-50/50 px-3.5 py-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src={savedSignature}
+                    alt="امضای ذخیره‌شده"
+                    className="h-9 max-w-[110px] object-contain rounded bg-white px-2 py-0.5 border border-indigo-100"
+                  />
+                  <span className="text-xs font-medium text-indigo-900 truncate">امضای ذخیره‌شده قبلی</span>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setView('add')}
-                  className="w-full flex items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-indigo-200 bg-indigo-50/40 hover:bg-indigo-50 text-indigo-700 py-2.5 text-xs font-semibold transition-colors"
+                  onClick={() => emitNewSignature(savedSignature)}
+                  className="shrink-0 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
                 >
-                  <Plus className="h-4 w-4" />
-                  افزودن امضای جدید ({(draftSigs.length + 1).toLocaleString('fa-IR')})
+                  درج روی صفحه
                 </button>
+              </div>
+            )}
 
-                <div className="flex items-center gap-2 pt-2">
+            {tab === 'draw' ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-slate-500">رنگ قلم:</span>
+                    {PEN_COLORS.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setPenColor(c.value)}
+                        title={c.label}
+                        className={`h-6 w-6 rounded-full border-2 transition-transform ${
+                          penColor === c.value ? 'scale-110 border-indigo-500 ring-2 ring-indigo-200' : 'border-white shadow'
+                        }`}
+                        style={{ backgroundColor: c.value }}
+                      />
+                    ))}
+                  </div>
                   <button
                     type="button"
-                    onClick={() => onSaveSignatures(draftSigs)}
-                    className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 text-white py-3 text-sm font-semibold hover:bg-indigo-700 shadow-lg shadow-indigo-500/25"
+                    onClick={clearCanvas}
+                    className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
                   >
-                    <Check className="h-4 w-4" />
-                    اعمال روی مکتوب
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    پاک کردن
                   </button>
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="rounded-xl border border-slate-200 text-slate-600 px-5 py-3 text-sm font-medium hover:bg-slate-50"
-                  >
-                    انصراف
-                  </button>
+                </div>
+
+                <div className="relative overflow-hidden rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/60">
+                  <canvas
+                    ref={canvasRef}
+                    onPointerDown={handlePointerDown}
+                    onPointerMove={handlePointerMove}
+                    onPointerUp={handlePointerUp}
+                    onPointerCancel={handlePointerUp}
+                    className="block h-44 w-full cursor-crosshair touch-none"
+                  />
+                  {!hasDrawn && (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-slate-400">
+                      با انگشت یا موس اینجا امضا بکشید
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
-              <div>
-                {/* Tabs */}
-                <div className="grid grid-cols-2 gap-2 rounded-2xl bg-slate-100 p-1 mb-4">
-                  <button
-                    type="button"
-                    onClick={() => setTab('draw')}
-                    className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-all ${
-                      tab === 'draw' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <PenTool className="h-3.5 w-3.5" />
-                    کشیدن روی صفحه
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTab('upload')}
-                    className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-all ${
-                      tab === 'upload' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    انتخاب تصویر امضا
-                  </button>
-                </div>
+              <div className="space-y-3">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/60 py-8 text-slate-500 hover:border-indigo-300 hover:bg-indigo-50/30 transition-colors"
+                >
+                  <Upload className="h-7 w-7 text-indigo-500" />
+                  <span className="text-xs font-semibold text-slate-700">انتخاب تصویر امضا از دستگاه</span>
+                  <span className="text-[11px] text-slate-400">فرمت PNG (پس‌زمینه شفاف) یا JPG</span>
+                </button>
 
-                {/* Optional caption */}
-                <div className="mb-3">
-                  <input
-                    type="text"
-                    value={newLabel}
-                    onChange={(e) => setNewLabel(e.target.value)}
-                    placeholder="عنوان زیر امضا (اختیاری، مثلاً: امضای طرف اول)"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-indigo-400"
-                  />
-                </div>
+                {uploadError && <p className="text-xs text-red-500">{uploadError}</p>}
 
-                {/* Quick reuse previously saved signature */}
-                {savedSignature && (
-                  <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-indigo-100 bg-indigo-50/50 px-3.5 py-2.5">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <img
-                        src={savedSignature}
-                        alt="امضای ذخیره‌شده"
-                        className="h-9 max-w-[110px] object-contain rounded bg-white px-2 py-0.5 border border-indigo-100"
-                      />
-                      <span className="text-xs font-medium text-indigo-900 truncate">امضای ذخیره‌شده قبلی</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => appendSignature(savedSignature)}
-                      className="shrink-0 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-                    >
-                      افزودن
-                    </button>
+                {uploadedUrl && (
+                  <div className="flex flex-col items-center gap-2 rounded-2xl border border-slate-200 bg-white p-3">
+                    <img src={uploadedUrl} alt="پیش‌نمایش امضا" className="max-h-24 max-w-full object-contain" />
+                    <span className="text-[11px] text-emerald-600 font-medium">تصویر امضا آماده درج است</span>
                   </div>
                 )}
-
-                {tab === 'draw' ? (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-slate-500">رنگ قلم:</span>
-                        {PEN_COLORS.map((c) => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() => setPenColor(c.value)}
-                            title={c.label}
-                            className={`h-6 w-6 rounded-full border-2 transition-transform ${
-                              penColor === c.value ? 'scale-110 border-indigo-500 ring-2 ring-indigo-200' : 'border-white shadow'
-                            }`}
-                            style={{ backgroundColor: c.value }}
-                          />
-                        ))}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={clearCanvas}
-                        className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        پاک کردن
-                      </button>
-                    </div>
-
-                    <div className="relative overflow-hidden rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/60">
-                      <canvas
-                        ref={canvasRef}
-                        onPointerDown={handlePointerDown}
-                        onPointerMove={handlePointerMove}
-                        onPointerUp={handlePointerUp}
-                        onPointerCancel={handlePointerUp}
-                        className="block h-44 w-full cursor-crosshair touch-none"
-                      />
-                      {!hasDrawn && (
-                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-slate-400">
-                          با انگشت یا موس اینجا امضا بکشید
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleFileChange}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="flex w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/60 py-8 text-slate-500 hover:border-indigo-300 hover:bg-indigo-50/30 transition-colors"
-                    >
-                      <Upload className="h-7 w-7 text-indigo-500" />
-                      <span className="text-xs font-semibold text-slate-700">انتخاب تصویر امضا از دستگاه</span>
-                      <span className="text-[11px] text-slate-400">فرمت PNG (پس‌زمینه شفاف) یا JPG</span>
-                    </button>
-
-                    {uploadError && <p className="text-xs text-red-500">{uploadError}</p>}
-
-                    {uploadedUrl && (
-                      <div className="flex flex-col items-center gap-2 rounded-2xl border border-slate-200 bg-white p-3">
-                        <img src={uploadedUrl} alt="پیش‌نمایش امضا" className="max-h-24 max-w-full object-contain" />
-                        <span className="text-[11px] text-emerald-600 font-medium">تصویر امضا آماده افزودن است</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="mt-5 flex items-center gap-2">
-                  {draftSigs.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setView('list')}
-                      className="rounded-xl border border-slate-200 text-slate-600 px-4 py-2.5 text-xs font-semibold hover:bg-slate-50"
-                    >
-                      بازگشت به لیست
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={!canAdd}
-                    onClick={handleAddFromCanvasOrUpload}
-                    className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 transition-colors shadow-lg shadow-indigo-500/25"
-                  >
-                    <Plus className="h-4 w-4" />
-                    افزودن به مکتوب
-                  </button>
-                </div>
               </div>
             )}
+
+            <div className="mt-5 flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!canSubmit}
+                onClick={handleConfirm}
+                className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 transition-colors shadow-lg shadow-indigo-500/25"
+              >
+                <Plus className="h-4 w-4" />
+                درج امضا روی مکتوب
+              </button>
+            </div>
           </motion.div>
         </motion.div>
       )}
