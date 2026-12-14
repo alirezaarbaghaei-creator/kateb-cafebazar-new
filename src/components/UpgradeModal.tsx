@@ -14,6 +14,7 @@ export function UpgradeModal() {
   const showUpgradeModal = usePlanStore((s) => s.showUpgradeModal);
   const upgradeReason = usePlanStore((s) => s.upgradeReason);
   const closeUpgradeModal = usePlanStore((s) => s.closeUpgradeModal);
+  const getPlanPrice = usePlanStore((s) => s.getPlanPrice);
   const setPage = useAppStore((s) => s.setPage);
 
   const recommendedPlans: PlanId[] = ['basic', 'pro'];
@@ -91,7 +92,7 @@ export function UpgradeModal() {
                     </div>
                     <p className="text-base font-bold text-slate-900 mb-1">{plan.name}</p>
                     <p className="text-2xl font-bold text-slate-900">
-                      {formatToman(plan.price)}
+                      {formatToman(getPlanPrice(planId))}
                       <span className="text-sm font-normal text-slate-500 mr-1">تومان / ماه</span>
                     </p>
                     <div className="mt-2 space-y-1">

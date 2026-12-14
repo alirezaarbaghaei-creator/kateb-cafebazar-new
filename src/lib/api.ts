@@ -331,6 +331,7 @@ export interface AdminSettings {
   ai_api_key: string;
   ai_models: string;
   ai_providers?: AiProviderConfig[];
+  plan_prices?: { basic: number; pro: number };
   zarinpal_merchant_id: string;
   zarinpal_sandbox: boolean;
   bazaar_client_id: string;
@@ -546,6 +547,18 @@ export async function planPurchaseRequestApi(planId: string, durationMonths: num
   const d = await apiCall('plan_request', { plan_id: planId, duration_months: durationMonths, callback_url: ZARINPAL_CALLBACK_URL });
   if (!d.data) throw new Error('پاسخ درگاه پرداخت نامعتبر است');
   return d.data;
+}
+
+export async function fetchPlanPricesApi(): Promise<{ basic: number; pro: number } | null> {
+  try {
+    const d = await apiCall('plans_pricing');
+    if (d?.data && typeof d.data.basic === 'number' && typeof d.data.pro === 'number') {
+      return { basic: d.data.basic, pro: d.data.pro };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 // ─── Plan Transactions (user-facing) ──────────────────────────

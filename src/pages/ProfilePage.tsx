@@ -30,6 +30,7 @@ import { useAuthStore } from '@/store/authStore';
 import { usePlanStore } from '@/store/planStore';
 import { useAppStore } from '@/store/appStore';
 import { PLANS, formatToman, type PlanId } from '@/data/plans';
+import { UsageProgressBars } from '@/components/UsageProgressBars';
 import { planTransactionsListApi } from '@/lib/api';
 import type { Profile } from '@/types';
 
@@ -683,25 +684,13 @@ export function ProfilePage() {
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3 mt-4">
-              <div className="rounded-xl bg-cyan-50 border border-cyan-100 p-3">
-                <div className="flex items-center gap-1.5 mb-1">
-                  <Zap className="h-3.5 w-3.5 text-cyan-500" />
-                  <span className="text-xs font-semibold text-cyan-700">دستیار هوشمند</span>
-                </div>
-                <p className="text-sm font-bold text-cyan-800">
-                  {(aiLimit - aiAssistantUsage).toLocaleString('fa-IR')} / {aiLimit.toLocaleString('fa-IR')} باقی‌مانده
-                </p>
-              </div>
-              <div className="rounded-xl bg-indigo-50 border border-indigo-100 p-3">
-                <div className="flex items-center gap-1.5 mb-1">
-                  <Gift className="h-3.5 w-3.5 text-indigo-500" />
-                  <span className="text-xs font-semibold text-indigo-700">قالب‌ها</span>
-                </div>
-                <p className="text-sm font-bold text-indigo-800">
-                  {(templateLimit - templateUsage).toLocaleString('fa-IR')} / {templateLimit.toLocaleString('fa-IR')} باقی‌مانده
-                </p>
-              </div>
+            <div className="mt-4">
+              <UsageProgressBars
+                aiUsed={aiAssistantUsage}
+                aiLimit={aiLimit}
+                templateUsed={templateUsage}
+                templateLimit={templateLimit}
+              />
             </div>
           </motion.div>
 

@@ -334,6 +334,7 @@ function init_tables(): void {
         'bazaar_access_token' => "ADD COLUMN bazaar_access_token TEXT DEFAULT ''",
         'bazaar_access_token_expires' => "ADD COLUMN bazaar_access_token_expires DATETIME NULL",
         'ai_providers' => "ADD COLUMN ai_providers LONGTEXT NULL",
+        'plan_prices' => "ADD COLUMN plan_prices TEXT NULL",
     ];
     foreach ($bazaarSettingsCols as $col => $sql) {
         if (!in_array($col, $settingsCols)) {
@@ -569,6 +570,22 @@ try {
     init_tables();
     $act = action();
     $b = body();
+
+    // ─── Public Plan Prices ───────────────────────────────────
+    $getPlanPrices = function (array $s): array {
+        $defaults = ['basic' => 59000, 'pro' => 119000];
+        $raw = $s['plan_prices'] ?? null;
+        $decoded = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : null);
+        if (!is_array($decoded)) return $defaults;
+        return [
+            'basic' => max(1000, (int)($decoded['basic'] ?? $defaults['basic'])),
+            'pro' => max(1000, (int)($decoded['pro'] ?? $defaults['pro'])),
+        ];
+    };
+
+    if ($act === 'plans_pricing') {
+        json_out(['data' => $getPlanPrices(get_settings())]);
+    }
 
     // ─── AI Multi-Provider Helpers ────────────────────────────
     $getAiProviders = function (array $s): array {
@@ -1325,7 +1342,7 @@ try {
     // ─── Plan Purchase via Zarinpal ───────────────────────────
     if ($act === 'plan_request') {
         $planId = (string)($b['plan_id'] ?? '');
-        $planPrices = ['basic' => 59000, 'pro' => 119000];
+        $planPrices = $getPlanPrices(get_settings());
         if (!isset($planPrices[$planId])) json_error('طرح نامعتبر', 400);
         $monthlyPrice = $planPrices[$planId];
         $durationMonths = (int)($b['duration_months'] ?? 1);
@@ -1690,6 +1707,7 @@ try {
     if ($act === 'admin_settings_get') {
         $s = get_settings();
         $s['ai_providers'] = $getAiProviders($s);
+        $s['plan_prices'] = $getPlanPrices($s);
         json_out(['data' => $s]);
     }
     if ($act === 'admin_settings_update') {
@@ -1724,6 +1742,14 @@ try {
                 if (!array_key_exists('ai_api_key', $b)) { $fields[] = 'ai_api_key = ?'; $vals[] = $primary['api_key']; }
                 if (!array_key_exists('ai_models', $b)) { $fields[] = 'ai_models = ?'; $vals[] = $primary['models']; }
             }
+        }
+        if (array_key_exists('plan_prices', $b) && is_array($b['plan_prices'])) {
+            $cleanPrices = [
+                'basic' => max(1000, (int)($b['plan_prices']['basic'] ?? 59000)),
+                'pro' => max(1000, (int)($b['plan_prices']['pro'] ?? 119000)),
+            ];
+            $fields[] = 'plan_prices = ?';
+            $vals[] = j_encode($cleanPrices);
         }
         if (array_key_exists('zarinpal_sandbox', $b)) { $fields[] = 'zarinpal_sandbox = ?'; $vals[] = $b['zarinpal_sandbox'] ? 1 : 0; }
         $fields[] = 'updated_at = ?'; $vals[] = now_iso();

@@ -1,7 +1,24 @@
 import { create } from 'zustand';
-import { getItem } from '@/lib/safeStorage';
-import { incrementAiUsageApi, incrementTemplateUsageApi, usageGetApi } from '@/lib/api';
+import { getItem, setItem } from '@/lib/safeStorage';
+import { fetchPlanPricesApi, incrementAiUsageApi, incrementTemplateUsageApi, usageGetApi } from '@/lib/api';
 import { PLANS, PLAN_MAP, WATERMARK_TEXT, type PlanId } from '@/data/plans';
+
+const PLAN_PRICES_CACHE_KEY = 'kateb_plan_prices_v1';
+const DEFAULT_PLAN_PRICES = { basic: 59000, pro: 119000 };
+
+function loadCachedPlanPrices(): { basic: number; pro: number } {
+  try {
+    const raw = getItem(PLAN_PRICES_CACHE_KEY);
+    if (!raw) return DEFAULT_PLAN_PRICES;
+    const p = JSON.parse(raw);
+    if (p && typeof p.basic === 'number' && typeof p.pro === 'number') {
+      return { basic: p.basic, pro: p.pro };
+    }
+    return DEFAULT_PLAN_PRICES;
+  } catch {
+    return DEFAULT_PLAN_PRICES;
+  }
+}
 
 export interface Subscription {
   id: string;
@@ -38,7 +55,11 @@ interface PlanState {
   loading: boolean;
   showUpgradeModal: boolean;
   upgradeReason: string;
+  planPrices: { basic: number; pro: number };
   loadPlan: (userId: string) => Promise<void>;
+  loadPlanPrices: () => Promise<void>;
+  setPlanPrices: (prices: { basic: number; pro: number }) => void;
+  getPlanPrice: (planId: PlanId) => number;
   incrementAiAssistant: (userId: string) => Promise<boolean>;
   incrementTemplate: (userId: string) => Promise<boolean>;
   canUseAiAssistant: () => boolean;
@@ -73,11 +94,33 @@ export const usePlanStore = create<PlanState>((set, get) => ({
   loading: false,
   showUpgradeModal: false,
   upgradeReason: '',
+  planPrices: loadCachedPlanPrices(),
+
+  loadPlanPrices: async () => {
+    const prices = await fetchPlanPricesApi();
+    if (prices) {
+      setItem(PLAN_PRICES_CACHE_KEY, JSON.stringify(prices));
+      set({ planPrices: prices });
+    }
+  },
+
+  setPlanPrices: (prices) => {
+    setItem(PLAN_PRICES_CACHE_KEY, JSON.stringify(prices));
+    set({ planPrices: prices });
+  },
+
+  getPlanPrice: (planId) => {
+    if (planId === 'free') return 0;
+    const prices = get().planPrices;
+    if (planId === 'basic') return prices.basic;
+    if (planId === 'pro') return prices.pro;
+    return 0;
+  },
 
   loadPlan: async (userId: string) => {
     set({ loading: true });
     try {
-      const data = await usageGetApi();
+      const [data] = await Promise.all([usageGetApi(), get().loadPlanPrices()]);
       set({
         subscription: null,
         planType: (data.plan_type as PlanId) ?? 'free',

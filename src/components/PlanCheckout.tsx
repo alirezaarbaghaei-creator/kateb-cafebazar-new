@@ -51,11 +51,12 @@ export function PlanCheckout({ planId, userId, onClose, onSuccess }: PlanCheckou
   const [state, setState] = useState<CheckoutState>('confirm');
   const [error, setError] = useState('');
   const [selectedMonths, setSelectedMonths] = useState(1);
-  const { loadPlan } = usePlanStore();
+  const { loadPlan, getPlanPrice } = usePlanStore();
+  const livePlanPrice = getPlanPrice(planId);
 
   const isAndroid = isNativeApp();
   const selectedOption = BILLING_OPTIONS.find((o) => o.months === selectedMonths)!;
-  const baseTotal = plan.price * selectedMonths;
+  const baseTotal = livePlanPrice * selectedMonths;
   const discountedTotal = Math.round(baseTotal * (1 - selectedOption.discount));
   const savings = baseTotal - discountedTotal;
 
@@ -204,7 +205,7 @@ export function PlanCheckout({ planId, userId, onClose, onSuccess }: PlanCheckou
                 <p className="text-xs font-semibold text-slate-600 mb-2">انتخاب دوره اشتراک</p>
                 <div className="grid grid-cols-3 gap-2">
                   {BILLING_OPTIONS.map((opt) => {
-                    const total = Math.round(plan.price * opt.months * (1 - opt.discount));
+                    const total = Math.round(livePlanPrice * opt.months * (1 - opt.discount));
                     const isSelected = selectedMonths === opt.months;
                     return (
                       <button
@@ -236,7 +237,7 @@ export function PlanCheckout({ planId, userId, onClose, onSuccess }: PlanCheckou
               <div className="rounded-2xl bg-gradient-to-br from-slate-50 to-slate-100 p-4 mb-4 space-y-2">
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-slate-500">مبلغ ماهانه</span>
-                  <span className="font-medium text-slate-700">{formatToman(plan.price)} تومان</span>
+                  <span className="font-medium text-slate-700">{formatToman(livePlanPrice)} تومان</span>
                 </div>
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-slate-500">دوره</span>

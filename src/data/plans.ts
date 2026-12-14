@@ -91,7 +91,7 @@ export const PLANS: PricingPlan[] = [
       { label: 'پروفایل کاربری نامحدود', included: true },
       { label: 'درج امضای دیجیتال (ترسیم روی صفحه یا تصویر)', included: true },
       { label: '۱۰ فونت فارسی اختصاصی و رسمی', included: true },
-      { label: 'خروجی فایل Word قابل ویرایش (.doc)', included: true },
+      { label: 'خروجی فایل Word قابل ویرایش (.docx)', included: true },
       { label: 'خروجی PDF با کیفیت و بدون واترمارک', included: true },
       { label: 'نگارش دستی آفلاین + ۹ قالب آماده آفلاین', included: true },
       { label: 'ورودی صوتی هوشمند فارسی', included: true },

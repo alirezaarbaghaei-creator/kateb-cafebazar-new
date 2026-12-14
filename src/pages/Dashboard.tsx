@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { PLANS } from '@/data/plans';
 import { MANUAL_TEMPLATES, type ManualTemplate } from '@/data/manualTemplates';
+import { UsageProgressBars } from '@/components/UsageProgressBars';
 import { useAppStore } from '@/store/appStore';
 import { useArchiveStore } from '@/store/archiveStore';
 import { useProfileStore } from '@/store/profileStore';
@@ -92,7 +93,6 @@ export function Dashboard() {
   const getTemplateLimit = usePlanStore((s) => s.getTemplateLimit);
   const currentPlan = PLANS.find((p) => p.id === planType);
   const aiRemaining = getAiAssistantLimit() - aiAssistantUsage;
-  const templateRemaining = getTemplateLimit() - templateUsage;
   const greetingName = userFullName
     ? userFullName.split(' ')[0]
     : defaultProfile
@@ -379,22 +379,16 @@ export function Dashboard() {
         className="relative overflow-hidden glass rounded-2xl p-5 shadow-glass"
       >
         <div className="absolute -left-8 -top-8 h-28 w-28 rounded-full bg-indigo-200/30 blur-2xl" />
-        <div className="relative flex items-center gap-4">
-          <div className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${currentPlan?.gradient ?? 'from-slate-400 to-slate-600'} text-white shadow-lg`}>
-            {planType === 'pro' ? <Crown className="h-7 w-7" /> : planType === 'basic' ? <Zap className="h-7 w-7" /> : <Layers className="h-7 w-7" />}
-          </div>
-          <div className="flex-1">
-            <p className="text-xs text-slate-500">طرح اشتراک شما</p>
-            <p className="text-lg font-bold text-slate-900">طرح {currentPlan?.name ?? 'آزمایشی'}</p>
-            <div className="flex items-center gap-3 mt-1 flex-wrap">
-              <span className="text-[11px] text-cyan-600 font-medium">
-                {aiRemaining.toLocaleString('fa-IR')} اعتبار هوشمند
-              </span>
-              <span className="text-[11px] text-indigo-500 font-medium">
-                {templateRemaining.toLocaleString('fa-IR')} اعتبار قالب
-              </span>
+        <div className="relative space-y-4">
+          <div className="flex items-center gap-4">
+            <div className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${currentPlan?.gradient ?? 'from-slate-400 to-slate-600'} text-white shadow-lg`}>
+              {planType === 'pro' ? <Crown className="h-7 w-7" /> : planType === 'basic' ? <Zap className="h-7 w-7" /> : <Layers className="h-7 w-7" />}
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-xs text-slate-500">طرح اشتراک شما</p>
+              <p className="text-lg font-bold text-slate-900">طرح {currentPlan?.name ?? 'آزمایشی'}</p>
               {expiresAt ? (
-                <span className="text-[11px] text-slate-400 font-medium flex items-center gap-1">
+                <span className="text-[11px] text-slate-400 font-medium flex items-center gap-1 mt-0.5">
                   <Clock className="h-3 w-3" />
                   انقضا: {new Date(expiresAt).toLocaleDateString('fa-IR')}
                 </span>
@@ -402,16 +396,22 @@ export function Dashboard() {
                 <span className="text-[11px] text-slate-400 font-medium">بدون انقضا</span>
               )}
             </div>
+            {planType !== 'pro' && (
+              <button
+                onClick={() => setPage('pricing')}
+                className="flex items-center gap-1.5 rounded-xl bg-indigo-600 text-white px-4 py-2.5 text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-500/20 shrink-0"
+              >
+                <Crown className="h-4 w-4" />
+                ارتقای طرح
+              </button>
+            )}
           </div>
-          {planType !== 'pro' && (
-            <button
-              onClick={() => setPage('pricing')}
-              className="flex items-center gap-1.5 rounded-xl bg-indigo-600 text-white px-4 py-2.5 text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-500/20"
-            >
-              <Crown className="h-4 w-4" />
-              ارتقای طرح
-            </button>
-          )}
+          <UsageProgressBars
+            aiUsed={aiAssistantUsage}
+            aiLimit={getAiAssistantLimit()}
+            templateUsed={templateUsage}
+            templateLimit={getTemplateLimit()}
+          />
         </div>
       </motion.div>
 

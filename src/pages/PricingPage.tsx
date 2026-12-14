@@ -20,6 +20,7 @@ import { useAuthStore } from '@/store/authStore';
 import { usePlanStore } from '@/store/planStore';
 import { PLANS, formatToman, type PlanId, type PricingPlan } from '@/data/plans';
 import { PlanCheckout } from '@/components/PlanCheckout';
+import { UsageProgressBars } from '@/components/UsageProgressBars';
 import { isNativeApp } from '@/lib/capacitor';
 import { restorePurchases } from '@/services/cafeBazaarBilling';
 import { bazaarPurchaseVerifyApi } from '@/lib/api';
@@ -45,6 +46,7 @@ export function PricingPage() {
 
   const aiLimit = getAiAssistantLimit();
   const templateLimit = getTemplateLimit();
+  const getPlanPrice = usePlanStore((s) => s.getPlanPrice);
   const isAndroid = isNativeApp();
 
   const handleRestore = async () => {
@@ -95,40 +97,34 @@ export function PricingPage() {
         animate={{ opacity: 1, y: 0 }}
         className="glass rounded-2xl p-5 shadow-glass"
       >
-        <div className="flex items-center justify-between flex-wrap gap-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-white shadow-lg shadow-indigo-500/20">
-              <Sparkles className="h-6 w-6" />
-            </div>
-            <div>
-              <p className="text-xs text-slate-500">طرح فعلی شما</p>
-              <p className="text-lg font-bold text-slate-900">
-                {PLANS.find((p) => p.id === planType)?.name ?? 'آزمایشی'}
-              </p>
-              {expiresAt ? (
-                <p className="text-[11px] text-slate-400 font-medium flex items-center gap-1 mt-0.5">
-                  <Clock className="h-3 w-3" />
-                  انقضا: {new Date(expiresAt).toLocaleDateString('fa-IR')}
+        <div className="space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-white shadow-lg shadow-indigo-500/20">
+                <Sparkles className="h-6 w-6" />
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">طرح فعلی شما</p>
+                <p className="text-lg font-bold text-slate-900">
+                  {PLANS.find((p) => p.id === planType)?.name ?? 'آزمایشی'}
                 </p>
-              ) : planType === 'free' && (
-                <p className="text-[11px] text-slate-400 font-medium mt-0.5">بدون انقضا</p>
-              )}
+                {expiresAt ? (
+                  <p className="text-[11px] text-slate-400 font-medium flex items-center gap-1 mt-0.5">
+                    <Clock className="h-3 w-3" />
+                    انقضا: {new Date(expiresAt).toLocaleDateString('fa-IR')}
+                  </p>
+                ) : planType === 'free' && (
+                  <p className="text-[11px] text-slate-400 font-medium mt-0.5">بدون انقضا</p>
+                )}
+              </div>
             </div>
           </div>
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 rounded-xl bg-cyan-50 px-4 py-2">
-              <Zap className="h-4 w-4 text-cyan-500" />
-              <span className="text-sm font-bold text-cyan-700">
-                {(aiLimit - aiAssistantUsage).toLocaleString('fa-IR')} / {aiLimit.toLocaleString('fa-IR')} هوش
-              </span>
-            </div>
-            <div className="flex items-center gap-2 rounded-xl bg-indigo-50 px-4 py-2">
-              <Gift className="h-4 w-4 text-indigo-500" />
-              <span className="text-sm font-bold text-indigo-700">
-                {(templateLimit - templateUsage).toLocaleString('fa-IR')} / {templateLimit.toLocaleString('fa-IR')} قالب
-              </span>
-            </div>
-          </div>
+          <UsageProgressBars
+            aiUsed={aiAssistantUsage}
+            aiLimit={aiLimit}
+            templateUsed={templateUsage}
+            templateLimit={templateLimit}
+          />
         </div>
       </motion.div>
 
@@ -158,7 +154,7 @@ export function PricingPage() {
         {PLANS.map((plan, i) => (
           <PlanCard
             key={plan.id}
-            plan={plan}
+            plan={{ ...plan, price: getPlanPrice(plan.id) }}
             index={i}
             isCurrent={planType === plan.id}
             onSelect={() => {

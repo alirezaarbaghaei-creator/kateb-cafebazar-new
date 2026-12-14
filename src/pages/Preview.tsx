@@ -28,7 +28,12 @@ import { usePlanStore } from '@/store/planStore';
 import { WATERMARK_TEXT } from '@/data/plans';
 import { isNativeApp } from '@/lib/capacitor';
 import { LetterEditor } from '@/components/editor/LetterEditor';
-import { SignatureModal } from '@/components/SignatureModal';
+import {
+  SignatureModal,
+  parseSignaturesFromHtml,
+  renderSignaturesHtml,
+  type LetterSignature,
+} from '@/components/SignatureModal';
 import { htmlToPlainText, looksLikeHtml, normalizeRichHtml } from '@/lib/richtext';
 import { anonymizeContent } from '@/services/aiEngine';
 import type { GeneratedLetter } from '@/types';
@@ -80,6 +85,7 @@ export function Preview() {
   const [ratingHover, setRatingHover] = useState(0);
   const [isExporting, setIsExporting] = useState(false);
   const [isExportingWord, setIsExportingWord] = useState(false);
+  const [showDownloadMenu, setShowDownloadMenu] = useState(false);
   const [pdfMessage, setPdfMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [showRatingPopup, setShowRatingPopup] = useState(false);
   const [popupRating, setPopupRating] = useState(0);
@@ -109,8 +115,8 @@ export function Preview() {
   const preservedSigRef = useRef<string>('');
 
   const extractSignatureBlock = (html: string): string => {
-    const match = html.match(/<div[^>]*class="kateb-signature-block"[^>]*>[\s\S]*?<\/div>/i);
-    return match ? match[0] : '';
+    const parsed = parseSignaturesFromHtml(html);
+    return parsed.length > 0 ? renderSignaturesHtml(parsed) : '';
   };
 
   // Single confirm path for BOTH inline and fullscreen editors: stage the
@@ -384,7 +390,8 @@ export function Preview() {
   const displayContent = isEditing ? editContent : generatedContent;
   const displayHtml = normalizeRichHtml(displayContent);
   const watermarkText = hasWatermark ? WATERMARK_TEXT : '';
-  const hasSignature = /class="kateb-signature-block"|<img\s[^>]*alt="امضا"/i.test(displayHtml);
+  const currentSignatures = parseSignaturesFromHtml(displayHtml);
+  const hasSignature = currentSignatures.length > 0;
   const needsSignature =
     ['formal', 'semi-formal'].includes(activeLetterType?.tone ?? '') ||
     ['administrative', 'legal', 'official', 'hr', 'contract', 'pledge', 'agreement', 'financial'].includes(
@@ -392,21 +399,24 @@ export function Preview() {
     ) ||
     /(امضا|امضاء|با\s*تجدید\s*احترام|با\s*احترام|متعهد|تاییدیه)/i.test(displayContent);
 
-  const stripSignatureBlock = (html: string): string =>
-    html.replace(/<div[^>]*class="kateb-signature-block"[^>]*>[\s\S]*?<\/div>/gi, '').trim();
-
-  const handleApplySignature = (dataUrl: string) => {
-    const baseHtml = stripSignatureBlock(normalizeRichHtml(displayContent));
-    const sigBlock = `<div class="kateb-signature-block" style="text-align: left; margin-top: 16px;"><img src="${dataUrl}" alt="امضا" style="max-height: 76px; max-width: 220px; display: inline-block;" /></div>`;
-    const nextContent = `${baseHtml}${sigBlock}`;
-    setGeneratedContent(nextContent);
-    setEditContent(nextContent);
-    setHasUnsavedEdits(true);
-    setShowSignatureModal(false);
+  const stripSignatureBlock = (html: string): string => {
+    if (!html || !/kateb-signature-block/i.test(html)) return html;
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html');
+      const root = doc.body.firstElementChild;
+      if (!root) return html;
+      root.querySelectorAll('.kateb-signature-block').forEach((el) => el.remove());
+      return root.innerHTML.trim();
+    } catch {
+      return html.replace(/<div[^>]*class="kateb-signature-block"[^>]*>[\s\S]*<\/div>/gi, '').trim();
+    }
   };
 
-  const handleRemoveSignature = () => {
-    const nextContent = stripSignatureBlock(normalizeRichHtml(displayContent));
+  const handleSaveSignatures = (nextSigs: LetterSignature[]) => {
+    const baseHtml = stripSignatureBlock(normalizeRichHtml(displayContent));
+    const sigBlock = renderSignaturesHtml(nextSigs);
+    const nextContent = sigBlock ? `${baseHtml}${sigBlock}` : baseHtml;
     setGeneratedContent(nextContent);
     setEditContent(nextContent);
     setHasUnsavedEdits(true);
@@ -537,110 +547,187 @@ export function Preview() {
           </button>
 
           <button
-            onClick={async () => {
-              setIsExporting(true);
-              setPdfMessage(null);
-              try {
-                const rawContent = isEditing ? editContent : generatedContent;
-                // Rich (HTML) bodies keep their formatting in PDF — the exporter
-                // appends the watermark itself. Legacy plain text keeps the old path.
-                const pdfContent = looksLikeHtml(rawContent) ? rawContent : getOutputText();
-                const { exportToPDF } = await import('@/services/pdfExport');
-                const result = await exportToPDF(null, title || 'مکتوب', {
-                  content: pdfContent,
-                  watermark: hasWatermark ? WATERMARK_TEXT : '',
-                });
-                if (result.downloaded) {
-                  setPdfMessage({
-                    ok: true,
-                    text: isNativeApp()
-                      ? result.opened
-                        ? 'PDF در پوشهٔ Download ذخیره و باز شد'
-                        : result.shared
-                          ? 'PDF آماده است — از پنجره اشتراک‌گذاری، ذخیره یا ارسال کنید'
-                          : 'فایل PDF در پوشهٔ Download ذخیره شد'
-                      : 'فایل PDF دانلود شد',
-                  });
-                } else {
-                  setPdfMessage({ ok: false, text: 'دانلود PDF ناموفق بود. دوباره تلاش کنید.' });
-                }
-                maybeShowRatingPopup();
-              } catch (err) {
-                console.error('[pdf] export failed', err);
-                setPdfMessage({ ok: false, text: 'دانلود PDF ناموفق بود. دوباره تلاش کنید.' });
-              } finally {
-                setIsExporting(false);
-                setTimeout(() => setPdfMessage(null), 4000);
-              }
-            }}
-            disabled={isExporting}
-            aria-label="دانلود PDF"
-            title="دانلود PDF"
-            className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 transition-colors disabled:opacity-50"
-          >
-            {isExporting ? (
-              <Loader2 className="h-5 w-5 animate-spin" />
-            ) : (
-              <FileDown className="h-5 w-5" />
-            )}
-          </button>
-
-          <button
             type="button"
-            onClick={async () => {
-              if (!isPro) {
-                openUpgradeModal('pro-word');
-                return;
-              }
-              setIsExportingWord(true);
-              setPdfMessage(null);
-              try {
-                const rawContent = isEditing ? editContent : generatedContent;
-                const { exportToWord } = await import('@/services/wordExport');
-                const result = await exportToWord(rawContent, title || 'مکتوب');
-                if (result.downloaded) {
-                  setPdfMessage({
-                    ok: true,
-                    text: isNativeApp()
-                      ? result.opened
-                        ? 'فایل Word در پوشهٔ Download ذخیره و باز شد'
-                        : result.shared
-                          ? 'فایل Word آماده است — از پنجره اشتراک‌گذاری ذخیره یا ارسال کنید'
-                          : 'فایل Word در پوشهٔ Download ذخیره شد'
-                      : 'فایل Word قابل ویرایش دانلود شد',
-                  });
-                } else {
-                  setPdfMessage({ ok: false, text: 'دانلود فایل Word ناموفق بود. دوباره تلاش کنید.' });
-                }
-                maybeShowRatingPopup();
-              } catch (err) {
-                console.error('[word] export failed', err);
-                setPdfMessage({ ok: false, text: 'دانلود فایل Word ناموفق بود. دوباره تلاش کنید.' });
-              } finally {
-                setIsExportingWord(false);
-                setTimeout(() => setPdfMessage(null), 4000);
-              }
-            }}
-            disabled={isExportingWord}
-            aria-label="خروجی Word"
-            title={!isPro ? 'خروجی Word قابل ویرایش (ویژه طرح حرفه‌ای)' : 'دانلود فایل Word قابل ویرایش'}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors disabled:opacity-50 ${
-              isPro
-                ? 'bg-sky-600 text-white hover:bg-sky-700 shadow-lg shadow-sky-500/20'
-                : 'glass text-slate-400 border border-slate-200/80 hover:border-amber-300 hover:text-amber-700 shadow-glass'
-            }`}
+            onClick={() => setShowDownloadMenu(true)}
+            disabled={isExporting || isExportingWord}
+            aria-label="دانلود فایل (PDF یا Word)"
+            title="دانلود فایل (PDF یا Word)"
+            className="flex items-center gap-1.5 rounded-xl bg-indigo-600 text-white px-3.5 py-2.5 text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-500/25 disabled:opacity-50"
           >
-            {isExportingWord ? (
+            {isExporting || isExportingWord ? (
               <Loader2 className="h-4 w-4 animate-spin" />
-            ) : isPro ? (
-              <FileText className="h-4 w-4" />
             ) : (
-              <Lock className="h-4 w-4 text-amber-500" />
+              <FileDown className="h-4 w-4" />
             )}
-            <span>Word</span>
+            <span>دانلود</span>
           </button>
         </div>
       </div>
+
+      {/* Unified Download Format Modal (PDF / Word .docx) */}
+      <AnimatePresence>
+        {showDownloadMenu && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setShowDownloadMenu(false)}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-sm p-0 sm:p-4"
+          >
+            <motion.div
+              initial={{ y: 30, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 30, opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl bg-white p-5 shadow-2xl space-y-3"
+              dir="rtl"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                    <FileDown className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">انتخاب فرمت دانلود</h3>
+                    <p className="text-[11px] text-slate-400">فرمت مورد نظر خود را انتخاب کنید</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDownloadMenu(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                {/* PDF Option */}
+                <button
+                  type="button"
+                  disabled={isExporting}
+                  onClick={async () => {
+                    setShowDownloadMenu(false);
+                    setIsExporting(true);
+                    setPdfMessage(null);
+                    try {
+                      const rawContent = isEditing ? editContent : generatedContent;
+                      const pdfContent = looksLikeHtml(rawContent) ? rawContent : getOutputText();
+                      const { exportToPDF } = await import('@/services/pdfExport');
+                      const result = await exportToPDF(null, title || 'مکتوب', {
+                        content: pdfContent,
+                        watermark: hasWatermark ? WATERMARK_TEXT : '',
+                      });
+                      if (result.downloaded) {
+                        setPdfMessage({
+                          ok: true,
+                          text: isNativeApp()
+                            ? result.opened
+                              ? 'فایل PDF در پوشهٔ Download ذخیره و باز شد'
+                              : result.shared
+                                ? 'فایل PDF آماده است — از پنجره اشتراک‌گذاری، ذخیره یا ارسال کنید'
+                                : 'فایل PDF در پوشهٔ Download ذخیره شد'
+                            : 'فایل PDF دانلود شد',
+                        });
+                      } else {
+                        setPdfMessage({ ok: false, text: 'دانلود PDF ناموفق بود. دوباره تلاش کنید.' });
+                      }
+                      maybeShowRatingPopup();
+                    } catch (err) {
+                      console.error('[pdf] export failed', err);
+                      setPdfMessage({ ok: false, text: 'دانلود PDF ناموفق بود. دوباره تلاش کنید.' });
+                    } finally {
+                      setIsExporting(false);
+                      setTimeout(() => setPdfMessage(null), 4000);
+                    }
+                  }}
+                  className="w-full flex items-center gap-3 rounded-2xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 p-3.5 text-right transition-all"
+                >
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-md shadow-indigo-500/20">
+                    <FileDown className="h-5 w-5" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-bold text-slate-900">دانلود PDF</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      مناسب چاپ و ارسال رسمی با حفظ دقیق ظاهر صفحه
+                    </p>
+                  </div>
+                </button>
+
+                {/* Word (.docx) Option */}
+                <button
+                  type="button"
+                  disabled={isExportingWord}
+                  onClick={async () => {
+                    setShowDownloadMenu(false);
+                    if (!isPro) {
+                      openUpgradeModal('pro-word');
+                      return;
+                    }
+                    setIsExportingWord(true);
+                    setPdfMessage(null);
+                    try {
+                      const rawContent = isEditing ? editContent : generatedContent;
+                      const { exportToWord } = await import('@/services/wordExport');
+                      const result = await exportToWord(rawContent, title || 'مکتوب');
+                      if (result.downloaded) {
+                        setPdfMessage({
+                          ok: true,
+                          text: isNativeApp()
+                            ? result.opened
+                              ? 'فایل Word (.docx) در پوشهٔ Download ذخیره و باز شد'
+                              : result.shared
+                                ? 'فایل Word (.docx) آماده است — ذخیره یا ارسال کنید'
+                                : 'فایل Word (.docx) در پوشهٔ Download ذخیره شد'
+                            : 'فایل Word قابل ویرایش (.docx) دانلود شد',
+                        });
+                      } else {
+                        setPdfMessage({ ok: false, text: 'دانلود فایل Word ناموفق بود. دوباره تلاش کنید.' });
+                      }
+                      maybeShowRatingPopup();
+                    } catch (err) {
+                      console.error('[word] export failed', err);
+                      setPdfMessage({ ok: false, text: 'دانلود فایل Word ناموفق بود. دوباره تلاش کنید.' });
+                    } finally {
+                      setIsExportingWord(false);
+                      setTimeout(() => setPdfMessage(null), 4000);
+                    }
+                  }}
+                  className={`w-full flex items-center gap-3 rounded-2xl border p-3.5 text-right transition-all ${
+                    isPro
+                      ? 'border-slate-200 hover:border-sky-300 hover:bg-sky-50/40'
+                      : 'border-amber-200/80 bg-amber-50/30 hover:bg-amber-50/60'
+                  }`}
+                >
+                  <div
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white shadow-md ${
+                      isPro
+                        ? 'bg-sky-600 shadow-sky-500/20'
+                        : 'bg-gradient-to-br from-amber-500 to-orange-500 shadow-amber-500/20'
+                    }`}
+                  >
+                    {isPro ? <FileText className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-bold text-slate-900">دانلود Word (.docx)</p>
+                      {!isPro && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-100 text-amber-800">
+                          ویژه حرفه‌ای
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      فایل استاندارد قابل ویرایش در Microsoft Word و موبایل
+                    </p>
+                  </div>
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* PDF notices — outside the button row so they get the full width */}
       {(hasWatermark || pdfMessage) && (
@@ -1027,10 +1114,9 @@ export function Preview() {
       </AnimatePresence>
       <SignatureModal
         open={showSignatureModal}
-        hasExistingSignature={hasSignature}
+        signatures={currentSignatures}
         onClose={() => setShowSignatureModal(false)}
-        onConfirm={handleApplySignature}
-        onRemove={handleRemoveSignature}
+        onSaveSignatures={handleSaveSignatures}
       />
     </div>
   );

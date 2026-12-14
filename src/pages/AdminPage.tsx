@@ -9,6 +9,7 @@ import {
 import * as api from '@/lib/api';
 import { getStoredApiUrl, setApiUrl } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
+import { usePlanStore } from '@/store/planStore';
 import { PLANS, formatToman, type PlanId } from '@/data/plans';
 import type { AdminUserRow, AdminSettings, AdminStats, AdminTemplateRow, AiProviderConfig, AiTestResult } from '@/lib/api';
 import { exportToExcel } from '@/lib/excelExport';
@@ -109,7 +110,7 @@ export function AdminPage() {
         <motion.div key={tab} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
           {tab === 'stats' && <StatsTab stats={stats} users={users} onRefresh={loadStats} onNavigateTab={setTab} />}
           {tab === 'users' && <UsersTab users={users} onReload={loadUsers} />}
-          {tab === 'subs' && <SubsTab users={users} onUsersChanged={loadUsers} />}
+          {tab === 'subs' && <SubsTab users={users} settings={settings} onUsersChanged={loadUsers} onSettingsSaved={loadSettings} />}
           {tab === 'transactions' && <TransactionsTab />}
           {tab === 'sms' && settings && <SmsTab settings={settings} users={users} onSave={loadSettings} />}
           {tab === 'ai' && settings && <AiTab settings={settings} onSave={loadSettings} />}
@@ -359,6 +360,9 @@ function UsersTab({ users, onReload }: { users: AdminUserRow[]; onReload: () => 
 
   const [roleFilter, setRoleFilter] = useState<'all' | 'admin' | 'user'>('all');
   const [planFilter, setPlanFilter] = useState<'all' | PlanId>('all');
+  const [pageSize, setPageSize] = useState<number>(25);
+  const [page, setPage] = useState<number>(1);
+  const [refreshing, setRefreshing] = useState(false);
 
   const planOf = (u: AdminUserRow): PlanId => {
     if (u.plan_type === 'basic') return 'basic';
@@ -366,13 +370,22 @@ function UsersTab({ users, onReload }: { users: AdminUserRow[]; onReload: () => 
     return 'free';
   };
 
+  const q = search.trim().toLowerCase();
   const filtered = users.filter((u) => {
-    if (!(u.phone.includes(search) || (u.full_name ?? '').includes(search))) return false;
+    if (q && !(u.phone.includes(q) || (u.full_name ?? '').toLowerCase().includes(q))) return false;
     if (roleFilter === 'admin' && !u.is_admin) return false;
     if (roleFilter === 'user' && u.is_admin) return false;
     if (planFilter !== 'all' && planOf(u) !== planFilter) return false;
     return true;
   });
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedUsers = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, roleFilter, planFilter, pageSize]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -505,7 +518,7 @@ function UsersTab({ users, onReload }: { users: AdminUserRow[]; onReload: () => 
               </tr>
             </thead>
             <tbody>
-              {filtered.map((u) => (
+              {pagedUsers.map((u) => (
                 <tr key={u.id} className="border-b border-slate-100/60 hover:bg-slate-50/40 transition-colors">
                   <td className="px-4 py-3 text-slate-800 font-medium">{u.full_name || '—'}</td>
                   <td className="px-4 py-3 text-slate-600" dir="ltr">{u.phone}</td>
@@ -527,12 +540,12 @@ function UsersTab({ users, onReload }: { users: AdminUserRow[]; onReload: () => 
                       }`}>
                       {u.plan_type === 'pro' && <Crown className="h-3 w-3" />}
                       {u.plan_type === 'basic' && <Zap className="h-3 w-3" />}
-                      {u.plan_type === 'free' && <Gift className="h-3 w-3" />}
+                      {(!u.plan_type || u.plan_type === 'free') && <Gift className="h-3 w-3" />}
                       {PLANS.find((p) => p.id === (u.plan_type ?? 'free'))?.name ?? 'آزمایشی'}
                     </button>
                   </td>
                   <td className="px-4 py-3 text-slate-500 text-xs">
-                    {new Date(u.created_at).toLocaleDateString('fa-IR')}
+                    {formatJalaliDate(u.created_at) ?? '—'}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-center gap-2">
@@ -552,7 +565,7 @@ function UsersTab({ users, onReload }: { users: AdminUserRow[]; onReload: () => 
                   </td>
                 </tr>
               ))}
-              {filtered.length === 0 && (
+              {pagedUsers.length === 0 && (
                 <tr><td colSpan={6} className="text-center text-slate-400 py-8 text-sm">کاربری یافت نشد</td></tr>
               )}
             </tbody>
@@ -560,10 +573,60 @@ function UsersTab({ users, onReload }: { users: AdminUserRow[]; onReload: () => 
         </div>
       </div>
 
-      <p className="text-xs text-slate-400">
-        نمایش {filtered.length.toLocaleString('fa-IR')} از {users.length.toLocaleString('fa-IR')} کاربر کل
-        {(roleFilter !== 'all' || planFilter !== 'all' || search) && ' (با اعمال فیلترها)'}
-      </p>
+      {/* Fast Pagination Controls */}
+      <div className="flex items-center justify-between gap-3 flex-wrap text-xs text-slate-500">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span>
+            نمایش {pagedUsers.length.toLocaleString('fa-IR')} از {filtered.length.toLocaleString('fa-IR')} کاربر
+            {filtered.length !== users.length && ` (کل: ${users.length.toLocaleString('fa-IR')})`}
+          </span>
+          <select
+            value={pageSize}
+            onChange={(e) => setPageSize(Number(e.target.value))}
+            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700"
+          >
+            <option value={25}>۲۵ در صفحه</option>
+            <option value={50}>۵۰ در صفحه</option>
+            <option value={100}>۱۰۰ در صفحه</option>
+          </select>
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={async () => {
+              setRefreshing(true);
+              try { await onReload(); } finally { setRefreshing(false); }
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
+            بروزرسانی
+          </button>
+        </div>
+
+        {totalPages > 1 && (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+            >
+              قبلی
+            </button>
+            <span className="px-2 font-semibold text-slate-700">
+              صفحه {safePage.toLocaleString('fa-IR')} از {totalPages.toLocaleString('fa-IR')}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+            >
+              بعدی
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* Add user modal */}
       <AnimatePresence>
@@ -925,7 +988,17 @@ function addMonthsToDate(d: Date, months: number): Date {
   return next;
 }
 
-function SubsTab({ users, onUsersChanged }: { users: AdminUserRow[]; onUsersChanged: () => Promise<void> }) {
+function SubsTab({
+  users,
+  settings,
+  onUsersChanged,
+  onSettingsSaved,
+}: {
+  users: AdminUserRow[];
+  settings: AdminSettings | null;
+  onUsersChanged: () => Promise<void>;
+  onSettingsSaved: () => Promise<void>;
+}) {
   const [subs, setSubs] = useState<any[]>([]);
   const [paidTxs, setPaidTxs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -934,6 +1007,34 @@ function SubsTab({ users, onUsersChanged }: { users: AdminUserRow[]; onUsersChan
   const [statusFilter, setStatusFilter] = useState<SubStatusFilter>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingSubUser, setEditingSubUser] = useState<AdminUserRow | null>(null);
+
+  // Editable monthly plan prices (Toman)
+  const [basicPrice, setBasicPrice] = useState<number>(settings?.plan_prices?.basic ?? 59000);
+  const [proPrice, setProPrice] = useState<number>(settings?.plan_prices?.pro ?? 119000);
+  const [savingPrices, setSavingPrices] = useState(false);
+
+  useEffect(() => {
+    if (settings?.plan_prices) {
+      setBasicPrice(settings.plan_prices.basic);
+      setProPrice(settings.plan_prices.pro);
+    }
+  }, [settings?.plan_prices]);
+
+  const handleSavePrices = async () => {
+    const cleanBasic = Math.max(1000, Math.round(Number(basicPrice) || 59000));
+    const cleanPro = Math.max(1000, Math.round(Number(proPrice) || 119000));
+    setSavingPrices(true);
+    try {
+      await api.adminSettingsUpdate({ plan_prices: { basic: cleanBasic, pro: cleanPro } });
+      usePlanStore.getState().setPlanPrices({ basic: cleanBasic, pro: cleanPro });
+      await onSettingsSaved();
+      showToast(true, 'قیمت اشتراک‌ها با موفقیت ذخیره شد.');
+    } catch (err) {
+      showToast(false, err instanceof Error ? err.message : 'ذخیره قیمت‌ها انجام نشد.');
+    } finally {
+      setSavingPrices(false);
+    }
+  };
 
   // Bulk grant state (defaults to 7-day Pro Trial for free/expired users)
   const [bulkPlanId, setBulkPlanId] = useState<PlanId>('pro');
@@ -1176,6 +1277,82 @@ function SubsTab({ users, onUsersChanged }: { users: AdminUserRow[]; onUsersChan
             منقضی‌شده
           </div>
           <p className="text-xl font-bold text-slate-900">{stats.expiredCount.toLocaleString('fa-IR')}</p>
+        </div>
+      </div>
+
+      {/* Editable Subscription Pricing Card */}
+      <div className="glass rounded-2xl p-4 sm:p-5 border border-indigo-200/70 space-y-3.5">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+              <CreditCard className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">تنظیم قیمت اشتراک‌ها (تومان / ماهانه)</h3>
+              <p className="text-xs text-slate-500">
+                تغییر قیمت‌ها بلافاصله در صفحه اشتراک‌ها و درگاه پرداخت اعمال می‌شود (تخفیف ۳ ماهه ۱۰٪ و ۶ ماهه ۲۰٪ خودکار محاسبه می‌شود)
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={savingPrices}
+            onClick={handleSavePrices}
+            className="flex items-center gap-1.5 rounded-xl bg-indigo-600 text-white px-4 py-2 text-xs font-semibold hover:bg-indigo-700 transition-colors shadow-sm disabled:opacity-50"
+          >
+            {savingPrices ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+            ذخیره قیمت‌ها
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="rounded-xl bg-cyan-50/60 border border-cyan-100 p-3 space-y-1.5">
+            <label className="flex items-center justify-between text-xs font-semibold text-cyan-800">
+              <span className="flex items-center gap-1">
+                <Zap className="h-3.5 w-3.5" />
+                طرح پایه (Basic) — ماهانه
+              </span>
+              <span className="text-[11px] font-normal text-cyan-600">
+                {formatToman(Math.max(0, Number(basicPrice) || 0))} تومان
+              </span>
+            </label>
+            <input
+              type="number"
+              min={1000}
+              step={1000}
+              value={basicPrice}
+              onChange={(e) => setBasicPrice(Number(e.target.value) || 0)}
+              dir="ltr"
+              className="w-full rounded-xl border border-cyan-200 bg-white px-3 py-2 text-sm font-bold text-slate-900 text-left focus:outline-none focus:border-cyan-400"
+            />
+            <p className="text-[10px] text-slate-500">
+              ۳ ماهه: {formatToman(Math.round((Number(basicPrice) || 0) * 3 * 0.9))} ت · ۶ ماهه: {formatToman(Math.round((Number(basicPrice) || 0) * 6 * 0.8))} ت
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-indigo-50/60 border border-indigo-100 p-3 space-y-1.5">
+            <label className="flex items-center justify-between text-xs font-semibold text-indigo-800">
+              <span className="flex items-center gap-1">
+                <Crown className="h-3.5 w-3.5" />
+                طرح حرفه‌ای (Pro) — ماهانه
+              </span>
+              <span className="text-[11px] font-normal text-indigo-600">
+                {formatToman(Math.max(0, Number(proPrice) || 0))} تومان
+              </span>
+            </label>
+            <input
+              type="number"
+              min={1000}
+              step={1000}
+              value={proPrice}
+              onChange={(e) => setProPrice(Number(e.target.value) || 0)}
+              dir="ltr"
+              className="w-full rounded-xl border border-indigo-200 bg-white px-3 py-2 text-sm font-bold text-slate-900 text-left focus:outline-none focus:border-indigo-400"
+            />
+            <p className="text-[10px] text-slate-500">
+              ۳ ماهه: {formatToman(Math.round((Number(proPrice) || 0) * 3 * 0.9))} ت · ۶ ماهه: {formatToman(Math.round((Number(proPrice) || 0) * 6 * 0.8))} ت
+            </p>
+          </div>
         </div>
       </div>
 
