@@ -10,9 +10,12 @@ import {
   Search,
   Clock,
   RefreshCw,
+  Trash2,
+  SlidersHorizontal,
+  Save,
 } from 'lucide-react';
 import * as api from '@/lib/api';
-import type { AdminNotificationBatch, AdminUserRow } from '@/lib/api';
+import type { AdminNotificationBatch, AdminUserRow, AutoNotificationConfig } from '@/lib/api';
 
 type TargetGroup = 'all' | 'free' | 'basic' | 'pro' | 'expiring_soon' | 'expired' | 'selected';
 
@@ -92,6 +95,13 @@ export function NotificationsTab({ users }: { users: AdminUserRow[] }) {
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [history, setHistory] = useState<AdminNotificationBatch[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [clearingHistory, setClearingHistory] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  const [autoCfg, setAutoCfg] = useState<AutoNotificationConfig | null>(null);
+  const [savingAuto, setSavingAuto] = useState(false);
+  const [autoMsg, setAutoMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const loadHistory = async () => {
     setLoadingHistory(true);
@@ -105,9 +115,60 @@ export function NotificationsTab({ users }: { users: AdminUserRow[] }) {
     }
   };
 
+  const loadAutoConfig = async () => {
+    try {
+      const cfg = await api.adminAutoNotificationsGet();
+      setAutoCfg(cfg);
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     void loadHistory();
+    void loadAutoConfig();
   }, []);
+
+  const handleDeleteBatch = async (id: number) => {
+    setDeletingId(id);
+    try {
+      await api.adminDeleteNotificationBatch(id);
+      setHistory((prev) => prev.filter((item) => item.id !== id));
+    } catch {
+      // ignore
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleClearHistory = async () => {
+    setClearingHistory(true);
+    try {
+      await api.adminClearNotificationHistory();
+      setHistory([]);
+      setConfirmClear(false);
+    } catch {
+      // ignore
+    } finally {
+      setClearingHistory(false);
+    }
+  };
+
+  const handleSaveAutoConfig = async () => {
+    if (!autoCfg) return;
+    setSavingAuto(true);
+    setAutoMsg(null);
+    try {
+      const saved = await api.adminAutoNotificationsSave(autoCfg);
+      setAutoCfg(saved);
+      setAutoMsg({ ok: true, text: 'تنظیمات اعلان‌های خودکار با موفقیت ذخیره شد.' });
+      setTimeout(() => setAutoMsg(null), 3000);
+    } catch (err) {
+      setAutoMsg({ ok: false, text: err instanceof Error ? err.message : 'ذخیره تنظیمات ناموفق بود.' });
+    } finally {
+      setSavingAuto(false);
+    }
+  };
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -357,22 +418,244 @@ export function NotificationsTab({ users }: { users: AdminUserRow[] }) {
         </button>
       </form>
 
+      {/* Automatic Notifications Management */}
+      {autoCfg && (
+        <div className="glass rounded-2xl p-5 shadow-glass space-y-4">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <SlidersHorizontal className="h-4 w-4 text-indigo-600" />
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">مدیریت اعلان‌های خودکار سیستم</h3>
+                <p className="text-[11px] text-slate-500">
+                  فعال/غیرفعال‌سازی و ویرایش متن اعلان‌های خودکار (حتی هنگام بسته بودن اپ ارسال می‌شوند)
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleSaveAutoConfig}
+              disabled={savingAuto}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 text-white px-4 py-2 text-xs font-bold hover:bg-indigo-700 disabled:opacity-50 shadow-sm"
+            >
+              {savingAuto ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+              ذخیره تنظیمات
+            </button>
+          </div>
+
+          {autoMsg && (
+            <div
+              className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-medium border ${
+                autoMsg.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-red-50 border-red-200 text-red-600'
+              }`}
+            >
+              {autoMsg.ok ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <AlertCircle className="h-4 w-4 shrink-0" />}
+              <span>{autoMsg.text}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            {/* 1. Subscription Activated */}
+            <div className="rounded-2xl border border-slate-200 bg-white/85 p-3.5 space-y-2.5">
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="text-xs font-bold text-slate-800">۱. فعال شدن اشتراک</span>
+                <input
+                  type="checkbox"
+                  checked={autoCfg.sub_activated.enabled}
+                  onChange={(e) =>
+                    setAutoCfg({
+                      ...autoCfg,
+                      sub_activated: { ...autoCfg.sub_activated, enabled: e.target.checked },
+                    })
+                  }
+                  className="h-4 w-4 accent-indigo-600 rounded"
+                />
+              </label>
+              <input
+                type="text"
+                value={autoCfg.sub_activated.title}
+                onChange={(e) =>
+                  setAutoCfg({
+                    ...autoCfg,
+                    sub_activated: { ...autoCfg.sub_activated, title: e.target.value },
+                  })
+                }
+                placeholder="عنوان اعلان"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-900 focus:bg-white focus-ring"
+              />
+              <textarea
+                rows={3}
+                value={autoCfg.sub_activated.body}
+                onChange={(e) =>
+                  setAutoCfg({
+                    ...autoCfg,
+                    sub_activated: { ...autoCfg.sub_activated, body: e.target.value },
+                  })
+                }
+                placeholder="متن پیام"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-900 focus:bg-white focus-ring resize-none"
+              />
+              <p className="text-[10px] text-slate-400">متغیرها: {'{plan}'} (نام طرح)، {'{months}'} (تعداد ماه)</p>
+            </div>
+
+            {/* 2. Expiring Soon */}
+            <div className="rounded-2xl border border-slate-200 bg-white/85 p-3.5 space-y-2.5">
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="text-xs font-bold text-slate-800">۲. نزدیک شدن به انقضا</span>
+                <input
+                  type="checkbox"
+                  checked={autoCfg.expiring_soon.enabled}
+                  onChange={(e) =>
+                    setAutoCfg({
+                      ...autoCfg,
+                      expiring_soon: { ...autoCfg.expiring_soon, enabled: e.target.checked },
+                    })
+                  }
+                  className="h-4 w-4 accent-indigo-600 rounded"
+                />
+              </label>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-600 shrink-0">ارسال از چند روز مانده:</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={autoCfg.expiring_soon.days_before}
+                  onChange={(e) =>
+                    setAutoCfg({
+                      ...autoCfg,
+                      expiring_soon: {
+                        ...autoCfg.expiring_soon,
+                        days_before: Math.max(1, Math.min(30, Number(e.target.value) || 3)),
+                      },
+                    })
+                  }
+                  className="w-16 rounded-lg border border-slate-200 bg-slate-50/70 px-2 py-1 text-xs font-bold text-center text-slate-900 focus:bg-white focus-ring"
+                />
+                <span className="text-[11px] text-slate-500">روز</span>
+              </div>
+              <input
+                type="text"
+                value={autoCfg.expiring_soon.title}
+                onChange={(e) =>
+                  setAutoCfg({
+                    ...autoCfg,
+                    expiring_soon: { ...autoCfg.expiring_soon, title: e.target.value },
+                  })
+                }
+                placeholder="عنوان اعلان"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-900 focus:bg-white focus-ring"
+              />
+              <textarea
+                rows={3}
+                value={autoCfg.expiring_soon.body}
+                onChange={(e) =>
+                  setAutoCfg({
+                    ...autoCfg,
+                    expiring_soon: { ...autoCfg.expiring_soon, body: e.target.value },
+                  })
+                }
+                placeholder="متن پیام"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-900 focus:bg-white focus-ring resize-none"
+              />
+              <p className="text-[10px] text-slate-400">متغیرها: {'{days}'} (روز باقی‌مانده)، {'{plan}'} (نام طرح)</p>
+            </div>
+
+            {/* 3. Expired */}
+            <div className="rounded-2xl border border-slate-200 bg-white/85 p-3.5 space-y-2.5">
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="text-xs font-bold text-slate-800">۳. پس از انقضای اشتراک</span>
+                <input
+                  type="checkbox"
+                  checked={autoCfg.expired.enabled}
+                  onChange={(e) =>
+                    setAutoCfg({
+                      ...autoCfg,
+                      expired: { ...autoCfg.expired, enabled: e.target.checked },
+                    })
+                  }
+                  className="h-4 w-4 accent-indigo-600 rounded"
+                />
+              </label>
+              <input
+                type="text"
+                value={autoCfg.expired.title}
+                onChange={(e) =>
+                  setAutoCfg({
+                    ...autoCfg,
+                    expired: { ...autoCfg.expired, title: e.target.value },
+                  })
+                }
+                placeholder="عنوان اعلان"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-900 focus:bg-white focus-ring"
+              />
+              <textarea
+                rows={3}
+                value={autoCfg.expired.body}
+                onChange={(e) =>
+                  setAutoCfg({
+                    ...autoCfg,
+                    expired: { ...autoCfg.expired, body: e.target.value },
+                  })
+                }
+                placeholder="متن پیام"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-900 focus:bg-white focus-ring resize-none"
+              />
+              <p className="text-[10px] text-slate-400">متغیر: {'{plan}'} (نام طرح منقضی‌شده)</p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* History */}
       <div className="glass rounded-2xl p-5 shadow-glass space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
             <Clock className="h-4 w-4 text-slate-400" />
             تاریخچه اعلان‌های ارسالی
           </h3>
-          <button
-            type="button"
-            onClick={loadHistory}
-            disabled={loadingHistory}
-            className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-200"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingHistory ? 'animate-spin' : ''}`} />
-            بروزرسانی
-          </button>
+          <div className="flex items-center gap-2">
+            {history.length > 0 && !confirmClear && (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-600 hover:bg-red-100"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                پاک کردن کل تاریخچه
+              </button>
+            )}
+            {confirmClear && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={clearingHistory}
+                  onClick={handleClearHistory}
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {clearingHistory ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+                  تأیید حذف همه
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-200"
+                >
+                  انصراف
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={loadHistory}
+              disabled={loadingHistory}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-200"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingHistory ? 'animate-spin' : ''}`} />
+              بروزرسانی
+            </button>
+          </div>
         </div>
 
         {history.length === 0 ? (
@@ -395,6 +678,19 @@ export function NotificationsTab({ users }: { users: AdminUserRow[] }) {
                   <span className="text-slate-400">
                     {h.created_at ? new Date(h.created_at).toLocaleDateString('fa-IR') : ''}
                   </span>
+                  <button
+                    type="button"
+                    disabled={deletingId === h.id}
+                    onClick={() => handleDeleteBatch(h.id)}
+                    title="حذف از تاریخچه"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-red-50 text-red-500 hover:bg-red-100 hover:text-red-700 transition-colors disabled:opacity-50"
+                  >
+                    {deletingId === h.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
                 </div>
               </div>
             ))}

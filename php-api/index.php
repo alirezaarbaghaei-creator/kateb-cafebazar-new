@@ -1569,18 +1569,16 @@ try {
                 ->execute([$planId, $newExpiry, now_iso(), $uid]);
 
             $pdo->commit();
-            // Auto-notify user of activated subscription
+            // Auto-notify user of activated subscription (respects Admin auto-notification settings)
             try {
                 $planLabel = $planId === 'pro' ? 'حرفه‌ای' : ($planId === 'basic' ? 'پایه' : 'آزمایشی');
                 ensure_notifications_tables($pdo);
-                enqueue_user_notification(
-                    $pdo,
-                    $uid,
-                    'اشتراک کاتب شما فعال شد',
-                    "طرح {$planLabel} شما با موفقیت برای {$durationMonths} ماه فعال شد. از امکانات ویژه کاتب لذت ببرید!",
-                    'subscription',
-                    "activated_{$uid}_{$newExpiry}"
-                );
+                $autoCfg = get_auto_notification_settings($pdo);
+                if (!empty($autoCfg['sub_activated']['enabled'])) {
+                    $t = str_replace(['{plan}', '{months}'], [$planLabel, (string)$durationMonths], $autoCfg['sub_activated']['title']);
+                    $m = str_replace(['{plan}', '{months}'], [$planLabel, (string)$durationMonths], $autoCfg['sub_activated']['body']);
+                    enqueue_user_notification($pdo, $uid, $t, $m, 'subscription', "activated_{$uid}_{$newExpiry}");
+                }
             } catch (Exception $ignored) {}
         } catch (Exception $e) {
             $pdo->rollBack();
@@ -1603,8 +1601,9 @@ try {
         ensure_notifications_tables($pdo);
         $lastId = max(0, (int)($b['last_id'] ?? 0));
 
-        // Auto-generate expiry reminder / expired notification once per cycle
+        // Auto-generate expiry reminder / expired notification once per cycle (respects Admin config)
         try {
+            $autoCfg = get_auto_notification_settings($pdo);
             $uStmt = $pdo->prepare("SELECT plan_type, plan_expires_at FROM kateb_users WHERE id = ?");
             $uStmt->execute([$uid]);
             $uRow = $uStmt->fetch();
@@ -1616,25 +1615,18 @@ try {
                     $expKey = date('Y-m-d', $expTs);
                     if ($expTs > $nowTs) {
                         $daysLeft = (int)ceil(($expTs - $nowTs) / 86400);
-                        if ($daysLeft <= 3) {
-                            enqueue_user_notification(
-                                $pdo,
-                                $uid,
-                                'یادآوری انقضای اشتراک کاتب',
-                                "تنها {$daysLeft} روز تا پایان اشتراک {$planLabel} شما باقی مانده است. برای جلوگیری از قطع امکانات ویژه، اشتراک خود را تمدید کنید.",
-                                'expiry',
-                                "expiring_{$uid}_{$expKey}"
-                            );
+                        $daysThreshold = max(1, min(30, (int)($autoCfg['expiring_soon']['days_before'] ?? 3)));
+                        if (!empty($autoCfg['expiring_soon']['enabled']) && $daysLeft <= $daysThreshold) {
+                            $t = str_replace(['{days}', '{plan}'], [(string)$daysLeft, $planLabel], $autoCfg['expiring_soon']['title']);
+                            $m = str_replace(['{days}', '{plan}'], [(string)$daysLeft, $planLabel], $autoCfg['expiring_soon']['body']);
+                            enqueue_user_notification($pdo, $uid, $t, $m, 'expiry', "expiring_{$uid}_{$expKey}");
                         }
                     } elseif (($nowTs - $expTs) <= 7 * 86400) {
-                        enqueue_user_notification(
-                            $pdo,
-                            $uid,
-                            'اشتراک کاتب شما منقضی شد',
-                            "مدت اعتبار اشتراک {$planLabel} شما به پایان رسیده است. برای ادامه استفاده از سربرگ، امضا و خروجی Word، طرح خود را تمدید کنید.",
-                            'expiry',
-                            "expired_{$uid}_{$expKey}"
-                        );
+                        if (!empty($autoCfg['expired']['enabled'])) {
+                            $t = str_replace('{plan}', $planLabel, $autoCfg['expired']['title']);
+                            $m = str_replace('{plan}', $planLabel, $autoCfg['expired']['body']);
+                            enqueue_user_notification($pdo, $uid, $t, $m, 'expiry', "expired_{$uid}_{$expKey}");
+                        }
                     }
                 }
             }
@@ -2345,10 +2337,102 @@ try {
         json_out(['data' => $rows]);
     }
 
+    if ($act === 'admin_notifications_delete') {
+        $pdo = db();
+        ensure_notifications_tables($pdo);
+        $id = (int)($b['id'] ?? 0);
+        if ($id <= 0) json_error('شناسه نامعتبر است.', 400);
+        $pdo->prepare("DELETE FROM kateb_app_notification_batches WHERE id = ?")->execute([$id]);
+        json_out(['success' => true]);
+    }
+
+    if ($act === 'admin_notifications_clear') {
+        $pdo = db();
+        ensure_notifications_tables($pdo);
+        $pdo->exec("DELETE FROM kateb_app_notification_batches");
+        json_out(['success' => true]);
+    }
+
+    if ($act === 'admin_auto_notifications_get') {
+        $pdo = db();
+        ensure_notifications_tables($pdo);
+        json_out(['data' => get_auto_notification_settings($pdo)]);
+    }
+
+    if ($act === 'admin_auto_notifications_save') {
+        $pdo = db();
+        ensure_notifications_tables($pdo);
+        $incoming = is_array($b['config'] ?? null) ? $b['config'] : [];
+        $defaults = default_auto_notification_settings();
+        $merged = [
+            'sub_activated' => [
+                'enabled' => (bool)($incoming['sub_activated']['enabled'] ?? $defaults['sub_activated']['enabled']),
+                'title' => trim((string)($incoming['sub_activated']['title'] ?? $defaults['sub_activated']['title'])) ?: $defaults['sub_activated']['title'],
+                'body' => trim((string)($incoming['sub_activated']['body'] ?? $defaults['sub_activated']['body'])) ?: $defaults['sub_activated']['body'],
+            ],
+            'expiring_soon' => [
+                'enabled' => (bool)($incoming['expiring_soon']['enabled'] ?? $defaults['expiring_soon']['enabled']),
+                'days_before' => max(1, min(30, (int)($incoming['expiring_soon']['days_before'] ?? $defaults['expiring_soon']['days_before']))),
+                'title' => trim((string)($incoming['expiring_soon']['title'] ?? $defaults['expiring_soon']['title'])) ?: $defaults['expiring_soon']['title'],
+                'body' => trim((string)($incoming['expiring_soon']['body'] ?? $defaults['expiring_soon']['body'])) ?: $defaults['expiring_soon']['body'],
+            ],
+            'expired' => [
+                'enabled' => (bool)($incoming['expired']['enabled'] ?? $defaults['expired']['enabled']),
+                'title' => trim((string)($incoming['expired']['title'] ?? $defaults['expired']['title'])) ?: $defaults['expired']['title'],
+                'body' => trim((string)($incoming['expired']['body'] ?? $defaults['expired']['body'])) ?: $defaults['expired']['body'],
+            ],
+        ];
+        $json = json_encode($merged, JSON_UNESCAPED_UNICODE);
+        $pdo->prepare("INSERT INTO kateb_app_notif_config (cfg_key, cfg_value) VALUES ('auto_rules', ?) ON DUPLICATE KEY UPDATE cfg_value = VALUES(cfg_value)")
+            ->execute([$json]);
+        json_out(['success' => true, 'data' => $merged]);
+    }
+
     json_error('Unknown action', 404);
 
 } catch (Throwable $e) {
     json_error($e->getMessage() ?: 'Internal error', 500);
+}
+
+function default_auto_notification_settings(): array {
+    return [
+        'sub_activated' => [
+            'enabled' => true,
+            'title' => 'اشتراک کاتب شما فعال شد 🎉',
+            'body' => 'طرح {plan} شما با موفقیت برای {months} ماه فعال شد. از امکانات ویژه کاتب لذت ببرید!',
+        ],
+        'expiring_soon' => [
+            'enabled' => true,
+            'days_before' => 3,
+            'title' => 'یادآوری انقضای اشتراک کاتب ⏳',
+            'body' => 'تنها {days} روز تا پایان اشتراک {plan} شما باقی مانده است. برای جلوگیری از قطع امکانات ویژه، اشتراک خود را تمدید کنید.',
+        ],
+        'expired' => [
+            'enabled' => true,
+            'title' => 'اشتراک کاتب شما منقضی شد',
+            'body' => 'مدت اعتبار اشتراک {plan} شما به پایان رسیده است. برای ادامه استفاده از سربرگ، امضا و خروجی Word، طرح خود را تمدید کنید.',
+        ],
+    ];
+}
+
+function get_auto_notification_settings(PDO $pdo): array {
+    $defaults = default_auto_notification_settings();
+    try {
+        $stmt = $pdo->prepare("SELECT cfg_value FROM kateb_app_notif_config WHERE cfg_key = 'auto_rules'");
+        $stmt->execute();
+        $raw = $stmt->fetchColumn();
+        if ($raw) {
+            $parsed = json_decode((string)$raw, true);
+            if (is_array($parsed)) {
+                return [
+                    'sub_activated' => array_merge($defaults['sub_activated'], is_array($parsed['sub_activated'] ?? null) ? $parsed['sub_activated'] : []),
+                    'expiring_soon' => array_merge($defaults['expiring_soon'], is_array($parsed['expiring_soon'] ?? null) ? $parsed['expiring_soon'] : []),
+                    'expired' => array_merge($defaults['expired'], is_array($parsed['expired'] ?? null) ? $parsed['expired'] : []),
+                ];
+            }
+        }
+    } catch (Exception $ignored) {}
+    return $defaults;
 }
 
 function ensure_notifications_tables(PDO $pdo): void {
@@ -2373,6 +2457,11 @@ function ensure_notifications_tables(PDO $pdo): void {
         target VARCHAR(40) DEFAULT 'all',
         recipient_count INT DEFAULT 0,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS kateb_app_notif_config (
+        cfg_key VARCHAR(64) PRIMARY KEY,
+        cfg_value LONGTEXT NOT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
     $ready = true;
 }

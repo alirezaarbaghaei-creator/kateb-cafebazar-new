@@ -23,9 +23,11 @@
 -keep class com.google.android.gms.auth.api.phone.** { *; }
 -dontwarn com.google.android.gms.**
 
-# Keep Firebase Messaging & SplashScreen compat
+# Keep Firebase Messaging, WorkManager & SplashScreen compat
 -keep class com.google.firebase.** { *; }
 -keep class androidx.core.splashscreen.** { *; }
+-keep class androidx.work.** { *; }
+-keep class * extends androidx.work.Worker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
 -dontwarn com.google.firebase.**
 
 # Keep Cordova compatibility classes if present

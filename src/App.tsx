@@ -35,6 +35,7 @@ import { initPushNotifications, cleanupPushNotifications } from '@/services/push
 import {
   startAppNotificationsPoller,
   subscribeInAppNotifications,
+  clearNativeBackgroundNotifications,
   type AppNotificationItem,
 } from '@/services/appNotifications';
 import { IntroTour, INTRO_SEEN_KEY } from '@/components/IntroTour';
@@ -94,9 +95,12 @@ function AppShell() {
   const userId = user?.id ?? null;
   const [inAppToast, setInAppToast] = useState<AppNotificationItem | null>(null);
 
-  // Start native/web app-notification poller once signed in
+  // Start native/web app-notification poller once signed in; cancel background worker on logout
   useEffect(() => {
-    if (!sessionToken) return;
+    if (!sessionToken) {
+      clearNativeBackgroundNotifications();
+      return;
+    }
     let dismissTimer: number | null = null;
     const unsub = subscribeInAppNotifications((item) => {
       setInAppToast(item);

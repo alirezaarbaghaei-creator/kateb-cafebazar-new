@@ -5,13 +5,20 @@ import { getItem, setItem } from '@/lib/safeStorage';
 
 interface KatebNotificationNative {
   requestPermission(): Promise<{ granted: boolean }>;
+  configureBackgroundSync(opts: {
+    apiUrl: string;
+    token: string;
+    lastId: number;
+  }): Promise<{ scheduled: boolean; lastId: number }>;
+  syncLastId(opts: { lastId: number }): Promise<{ lastId: number }>;
+  clearBackgroundSync(): Promise<{ cleared: boolean }>;
   showNotification(opts: { id: number; title: string; body: string }): Promise<{ shown: boolean }>;
 }
 
 const KatebNotification = registerPlugin<KatebNotificationNative>('KatebNotification');
 
 const LAST_NOTIF_ID_KEY = 'kateb_last_notif_id_v1';
-const POLL_INTERVAL_MS = 3 * 60 * 1000; // 3 minutes
+const POLL_INTERVAL_MS = 3 * 60 * 1000; // 3 minutes while foregrounded
 
 export interface AppNotificationItem {
   id: number;
@@ -30,7 +37,6 @@ export function subscribeInAppNotifications(cb: ToastListener): () => void {
 }
 
 async function deliverNotification(item: AppNotificationItem): Promise<void> {
-  // Always notify in-app toast subscribers (useful on web and while app is open)
   listeners.forEach((fn) => {
     try {
       fn(item);
@@ -52,7 +58,6 @@ async function deliverNotification(item: AppNotificationItem): Promise<void> {
     return;
   }
 
-  // Web Notification API fallback when granted
   if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
     try {
       new Notification(item.title || 'کاتب', {
@@ -68,7 +73,21 @@ async function deliverNotification(item: AppNotificationItem): Promise<void> {
 export async function pollAndShowAppNotifications(): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   try {
-    const lastId = parseInt(getItem(LAST_NOTIF_ID_KEY) || '0', 10) || 0;
+    let lastId = parseInt(getItem(LAST_NOTIF_ID_KEY) || '0', 10) || 0;
+
+    // Merge with native WorkManager's lastId so background-delivered alerts aren't shown twice
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const synced = await KatebNotification.syncLastId({ lastId });
+        if (synced?.lastId > lastId) {
+          lastId = synced.lastId;
+          setItem(LAST_NOTIF_ID_KEY, String(lastId));
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     const items = await api.pollNotifications(lastId);
     if (!items.length) return;
 
@@ -78,17 +97,41 @@ export async function pollAndShowAppNotifications(): Promise<void> {
       await deliverNotification(item);
     }
     setItem(LAST_NOTIF_ID_KEY, String(maxId));
+
+    if (Capacitor.isNativePlatform()) {
+      KatebNotification.syncLastId({ lastId: maxId }).catch(() => {});
+    }
   } catch {
     // Silent fail on network/server hiccup
+  }
+}
+
+export function clearNativeBackgroundNotifications(): void {
+  if (Capacitor.isNativePlatform()) {
+    KatebNotification.clearBackgroundSync().catch(() => {});
   }
 }
 
 export function startAppNotificationsPoller(): () => void {
   let stopped = false;
 
-  // Request Android 13+ notification permission once cleanly
   if (Capacitor.isNativePlatform()) {
     KatebNotification.requestPermission().catch(() => {});
+    const token = getItem('kateb_token') || '';
+    const lastId = parseInt(getItem(LAST_NOTIF_ID_KEY) || '0', 10) || 0;
+    if (token) {
+      KatebNotification.configureBackgroundSync({
+        apiUrl: api.getStoredApiUrl(),
+        token,
+        lastId,
+      })
+        .then((res) => {
+          if (res?.lastId && res.lastId > lastId) {
+            setItem(LAST_NOTIF_ID_KEY, String(res.lastId));
+          }
+        })
+        .catch(() => {});
+    }
   }
 
   const run = () => {
@@ -97,7 +140,6 @@ export function startAppNotificationsPoller(): () => void {
     }
   };
 
-  // Initial poll shortly after boot
   const bootTimer = window.setTimeout(run, 2500);
   const interval = window.setInterval(run, POLL_INTERVAL_MS);
 

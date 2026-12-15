@@ -1,58 +1,39 @@
 package com.kateb.app.plugins;
 
 import android.Manifest;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.Context;
-import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
 
 import androidx.core.app.ActivityCompat;
-import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import androidx.work.Constraints;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.NetworkType;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import com.kateb.app.MainActivity;
-import com.kateb.app.R;
+
+import java.util.concurrent.TimeUnit;
 
 /**
- * Native Android notification bar bridge for Kateb.
- * Delivers announcements, subscription activation alerts, and expiry reminders
- * directly into the phone's notification shade without relying on external push servers.
+ * Native Android notification bar bridge + background WorkManager scheduler for Kateb.
+ * Delivers announcements, subscription alerts, and expiry reminders even when the app is closed.
  */
 @CapacitorPlugin(name = "KatebNotification")
 public class KatebNotificationPlugin extends Plugin {
-    private static final String CHANNEL_ID = "kateb_announcements";
-    private static final String CHANNEL_NAME = "اعلان‌های کاتب";
     private static final int REQ_POST_NOTIFICATIONS = 9412;
+    private static final String WORK_UNIQUE_NAME = "kateb_bg_notifications_sync";
 
     @Override
     public void load() {
-        ensureChannel();
-    }
-
-    private void ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-            NotificationChannel existing = nm.getNotificationChannel(CHANNEL_ID);
-            if (existing == null) {
-                NotificationChannel ch = new NotificationChannel(
-                        CHANNEL_ID,
-                        CHANNEL_NAME,
-                        NotificationManager.IMPORTANCE_HIGH
-                );
-                ch.setDescription("اعلان‌های اشتراک، یادآوری انقضا و پیام‌های مدیریت کاتب");
-                ch.enableVibration(true);
-                nm.createNotificationChannel(ch);
-            }
-        }
+        KatebNotificationWorker.ensureChannel(getContext());
     }
 
     @PluginMethod
@@ -78,6 +59,66 @@ public class KatebNotificationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void configureBackgroundSync(PluginCall call) {
+        String apiUrl = call.getString("apiUrl", "");
+        String token = call.getString("token", "");
+        Integer lastId = call.getInt("lastId");
+
+        Context ctx = getContext();
+        SharedPreferences prefs = ctx.getSharedPreferences(KatebNotificationWorker.PREFS_NAME, Context.MODE_PRIVATE);
+        SharedPreferences.Editor ed = prefs.edit();
+        if (apiUrl != null && !apiUrl.isEmpty()) ed.putString(KatebNotificationWorker.KEY_API_URL, apiUrl);
+        if (token != null && !token.isEmpty()) ed.putString(KatebNotificationWorker.KEY_TOKEN, token);
+        int currentStored = prefs.getInt(KatebNotificationWorker.KEY_LAST_ID, 0);
+        if (lastId != null && lastId > currentStored) {
+            ed.putInt(KatebNotificationWorker.KEY_LAST_ID, lastId);
+        }
+        ed.apply();
+
+        Constraints constraints = new Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build();
+
+        PeriodicWorkRequest req = new PeriodicWorkRequest.Builder(
+                KatebNotificationWorker.class,
+                15,
+                TimeUnit.MINUTES
+        ).setConstraints(constraints).build();
+
+        WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
+                WORK_UNIQUE_NAME,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                req
+        );
+
+        int syncedLastId = prefs.getInt(KatebNotificationWorker.KEY_LAST_ID, 0);
+        call.resolve(new JSObject().put("scheduled", true).put("lastId", syncedLastId));
+    }
+
+    @PluginMethod
+    public void syncLastId(PluginCall call) {
+        int jsLastId = call.getInt("lastId", 0);
+        SharedPreferences prefs = getContext().getSharedPreferences(KatebNotificationWorker.PREFS_NAME, Context.MODE_PRIVATE);
+        int nativeLastId = prefs.getInt(KatebNotificationWorker.KEY_LAST_ID, 0);
+        int maxId = Math.max(jsLastId, nativeLastId);
+        if (maxId > nativeLastId) {
+            prefs.edit().putInt(KatebNotificationWorker.KEY_LAST_ID, maxId).apply();
+        }
+        call.resolve(new JSObject().put("lastId", maxId));
+    }
+
+    @PluginMethod
+    public void clearBackgroundSync(PluginCall call) {
+        Context ctx = getContext();
+        ctx.getSharedPreferences(KatebNotificationWorker.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KatebNotificationWorker.KEY_TOKEN)
+                .apply();
+        WorkManager.getInstance(ctx).cancelUniqueWork(WORK_UNIQUE_NAME);
+        call.resolve(new JSObject().put("cleared", true));
+    }
+
+    @PluginMethod
     public void showNotification(PluginCall call) {
         String title = call.getString("title", "کاتب");
         String body = call.getString("body", "");
@@ -99,33 +140,7 @@ public class KatebNotificationPlugin extends Plugin {
             }
         }
 
-        ensureChannel();
-
-        Context ctx = getContext();
-        Intent intent = new Intent(ctx, MainActivity.class);
-        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            flags |= PendingIntent.FLAG_IMMUTABLE;
-        }
-        PendingIntent pendingIntent = PendingIntent.getActivity(ctx, notifId, intent, flags);
-
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(title)
-                .setContentText(body)
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setDefaults(NotificationCompat.DEFAULT_ALL)
-                .setAutoCancel(true)
-                .setContentIntent(pendingIntent);
-
-        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm != null) {
-            nm.notify(notifId, builder.build());
-            call.resolve(new JSObject().put("shown", true));
-        } else {
-            call.resolve(new JSObject().put("shown", false));
-        }
+        boolean shown = KatebNotificationWorker.postNativeNotification(getContext(), notifId, title, body);
+        call.resolve(new JSObject().put("shown", shown));
     }
 }

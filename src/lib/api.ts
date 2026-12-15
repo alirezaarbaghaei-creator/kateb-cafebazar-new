@@ -631,3 +631,42 @@ export async function adminNotificationsList(): Promise<AdminNotificationBatch[]
   const d = await apiCall('admin_notifications_list');
   return Array.isArray(d?.data) ? d.data : [];
 }
+
+export async function adminDeleteNotificationBatch(id: number): Promise<void> {
+  await apiCall('admin_notifications_delete', { id });
+}
+
+export async function adminClearNotificationHistory(): Promise<void> {
+  await apiCall('admin_notifications_clear');
+}
+
+export interface AutoNotificationConfig {
+  sub_activated: {
+    enabled: boolean;
+    title: string;
+    body: string;
+  };
+  expiring_soon: {
+    enabled: boolean;
+    days_before: number;
+    title: string;
+    body: string;
+  };
+  expired: {
+    enabled: boolean;
+    title: string;
+    body: string;
+  };
+}
+
+export async function adminAutoNotificationsGet(): Promise<AutoNotificationConfig> {
+  const d = await apiCall('admin_auto_notifications_get');
+  return d.data as AutoNotificationConfig;
+}
+
+export async function adminAutoNotificationsSave(
+  config: AutoNotificationConfig,
+): Promise<AutoNotificationConfig> {
+  const d = await apiCall('admin_auto_notifications_save', { config });
+  return d.data as AutoNotificationConfig;
+}
