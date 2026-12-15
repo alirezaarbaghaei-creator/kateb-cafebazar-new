@@ -1644,14 +1644,14 @@ try {
         if ($lastId === 0) {
             $since = date('Y-m-d H:i:s', time() - 7 * 86400);
             $stmt = $pdo->prepare(
-                "SELECT id, title, body, category, created_at FROM kateb_notifications
+                "SELECT id, title, body, category, created_at FROM kateb_app_notifications
                  WHERE (user_id IS NULL OR user_id = ?) AND created_at >= ?
                  ORDER BY id ASC LIMIT 5"
             );
             $stmt->execute([$uid, $since]);
         } else {
             $stmt = $pdo->prepare(
-                "SELECT id, title, body, category, created_at FROM kateb_notifications
+                "SELECT id, title, body, category, created_at FROM kateb_app_notifications
                  WHERE id > ? AND (user_id IS NULL OR user_id = ?)
                  ORDER BY id ASC LIMIT 10"
             );
@@ -2287,7 +2287,7 @@ try {
 
         if ($target === 'all') {
             $cnt = (int)$pdo->query("SELECT COUNT(*) FROM kateb_users")->fetchColumn();
-            $pdo->prepare("INSERT INTO kateb_notifications (user_id, title, body, category, created_at) VALUES (NULL, ?, ?, ?, ?)")
+            $pdo->prepare("INSERT INTO kateb_app_notifications (user_id, title, body, category, created_at) VALUES (NULL, ?, ?, ?, ?)")
                 ->execute([$title, $body, $category, now_iso()]);
             $sentCount = $cnt;
         } else {
@@ -2324,7 +2324,7 @@ try {
                 json_error('هیچ کاربری در گروه انتخاب‌شده یافت نشد.', 400);
             }
 
-            $ins = $pdo->prepare("INSERT INTO kateb_notifications (user_id, title, body, category, created_at) VALUES (?, ?, ?, ?, ?)");
+            $ins = $pdo->prepare("INSERT INTO kateb_app_notifications (user_id, title, body, category, created_at) VALUES (?, ?, ?, ?, ?)");
             $ts = now_iso();
             foreach ($targetUserIds as $tid) {
                 $ins->execute([$tid, $title, $body, $category, $ts]);
@@ -2332,7 +2332,7 @@ try {
             $sentCount = count($targetUserIds);
         }
 
-        $pdo->prepare("INSERT INTO kateb_notification_batches (title, body, category, target, recipient_count, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+        $pdo->prepare("INSERT INTO kateb_app_notification_batches (title, body, category, target, recipient_count, created_at) VALUES (?, ?, ?, ?, ?, ?)")
             ->execute([$title, $body, $category, $target, $sentCount, now_iso()]);
 
         json_out(['success' => true, 'sent_count' => $sentCount]);
@@ -2341,7 +2341,7 @@ try {
     if ($act === 'admin_notifications_list') {
         $pdo = db();
         ensure_notifications_tables($pdo);
-        $rows = $pdo->query("SELECT id, title, body, category, target, recipient_count, created_at FROM kateb_notification_batches ORDER BY id DESC LIMIT 40")->fetchAll();
+        $rows = $pdo->query("SELECT id, title, body, category, target, recipient_count, created_at FROM kateb_app_notification_batches ORDER BY id DESC LIMIT 40")->fetchAll();
         json_out(['data' => $rows]);
     }
 
@@ -2354,7 +2354,7 @@ try {
 function ensure_notifications_tables(PDO $pdo): void {
     static $ready = false;
     if ($ready) return;
-    $pdo->exec("CREATE TABLE IF NOT EXISTS kateb_notifications (
+    $pdo->exec("CREATE TABLE IF NOT EXISTS kateb_app_notifications (
         id INT AUTO_INCREMENT PRIMARY KEY,
         user_id VARCHAR(64) NULL,
         title VARCHAR(200) NOT NULL,
@@ -2365,7 +2365,7 @@ function ensure_notifications_tables(PDO $pdo): void {
         INDEX idx_notif_user_id (user_id, id),
         INDEX idx_notif_created (created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-    $pdo->exec("CREATE TABLE IF NOT EXISTS kateb_notification_batches (
+    $pdo->exec("CREATE TABLE IF NOT EXISTS kateb_app_notification_batches (
         id INT AUTO_INCREMENT PRIMARY KEY,
         title VARCHAR(200) NOT NULL,
         body TEXT NOT NULL,
@@ -2379,10 +2379,10 @@ function ensure_notifications_tables(PDO $pdo): void {
 
 function enqueue_user_notification(PDO $pdo, ?string $userId, string $title, string $body, string $category = 'general', ?string $dedupeKey = null): void {
     if ($dedupeKey !== null) {
-        $stmt = $pdo->prepare("INSERT IGNORE INTO kateb_notifications (user_id, title, body, category, dedupe_key, created_at) VALUES (?, ?, ?, ?, ?, ?)");
+        $stmt = $pdo->prepare("INSERT IGNORE INTO kateb_app_notifications (user_id, title, body, category, dedupe_key, created_at) VALUES (?, ?, ?, ?, ?, ?)");
         $stmt->execute([$userId, $title, $body, $category, $dedupeKey, now_iso()]);
     } else {
-        $stmt = $pdo->prepare("INSERT INTO kateb_notifications (user_id, title, body, category, created_at) VALUES (?, ?, ?, ?, ?)");
+        $stmt = $pdo->prepare("INSERT INTO kateb_app_notifications (user_id, title, body, category, created_at) VALUES (?, ?, ?, ?, ?)");
         $stmt->execute([$userId, $title, $body, $category, now_iso()]);
     }
 }
