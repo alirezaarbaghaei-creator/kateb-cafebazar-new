@@ -9,6 +9,7 @@
 
   html {
     font-family: 'Vazirmatn', ui-sans-serif, system-ui, sans-serif;
+    overflow-x: clip;
   }
 
   body {
@@ -18,6 +19,7 @@
     font-family: 'Vazirmatn', ui-sans-serif, system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
   }
 }
 
@@ -199,6 +201,18 @@
 .kateb-letter-body li,
 .kateb-editor-content li {
   margin: 0.2em 0;
+}
+
+.kateb-letter-body ol,
+.kateb-editor-content ol {
+  list-style-type: persian;
+}
+
+.kateb-letter-body,
+.kateb-letter-body * {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
 }
 
 .kateb-letter-body blockquote,

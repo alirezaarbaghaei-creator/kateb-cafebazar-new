@@ -27,70 +27,20 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
-    <!-- Primary UI font (non-blocking swap) -->
+    <!-- Primary UI font (Farsi Digits Vazirmatn so UI & letters load fast with crisp Persian numbers) -->
     <link
       href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css"
       rel="stylesheet"
     />
-    <!-- Secondary & Pro editor fonts loaded asynchronously so they never block initial render -->
-    <link
-      href="https://fonts.googleapis.com/css2?family=Lalezar&family=Markazi+Text:wght@400..700&family=Noto+Nastaliq+Urdu:wght@400..700&family=Rubik:wght@300..800&display=swap"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <link
-      href="https://cdn.jsdelivr.net/gh/rastikerdar/sahel-font@v3.0.0/dist/font-face.css"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <link
-      href="https://cdn.jsdelivr.net/gh/rastikerdar/estedad@v0.11.0/dist/font-face.css"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <link
-      href="https://cdn.jsdelivr.net/gh/rastikerdar/gandom-font@v1.0.0/dist/font-face.css"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <link
-      href="https://cdn.jsdelivr.net/gh/rastikerdar/shabnam-font@v5.0.1/dist/font-face.css"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <link
-      href="https://cdn.jsdelivr.net/gh/rastikerdar/samim-font@v4.0.5/dist/font-face.css"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <link
-      href="https://cdn.jsdelivr.net/gh/rastikerdar/parastoo-font@v1.0.0-alpha5/dist/font-face.css"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <link
-      href="https://cdn.jsdelivr.net/gh/rastikerdar/tanha-font@v0.10.0/dist/font-face.css"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
   </head>
   <body>
     <div id="root">
-      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:linear-gradient(180deg,#f8fafc 0%,#f0f9ff 50%,#f1f5f9 100%);font-family:'Vazirmatn',ui-sans-serif,system-ui,sans-serif;direction:rtl;text-align:center;">
-        <div style="width:68px;height:68px;border-radius:20px;background:linear-gradient(135deg,#0f172a 0%,#0369a1 55%,#14b8a6 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 14px 30px rgba(3,105,161,0.25);margin-bottom:16px;">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 20h9"></path>
-            <path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"></path>
-          </svg>
-        </div>
+      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:linear-gradient(180deg,#ffffff 0%,#f0f9ff 50%,#f8fafc 100%);font-family:'Vazirmatn',ui-sans-serif,system-ui,sans-serif;direction:rtl;text-align:center;">
+        <img
+          src="/kateb-logo.png"
+          alt="کاتب"
+          style="width:76px;height:76px;border-radius:18px;box-shadow:0 14px 30px rgba(3,105,161,0.22);margin-bottom:16px;object-fit:contain;"
+        />
         <div style="font-size:18px;font-weight:700;color:#0f172a;">کاتب</div>
         <div style="font-size:12px;color:#64748b;margin-top:4px;">دستیار هوشمند نگارش مکتوب</div>
       </div>

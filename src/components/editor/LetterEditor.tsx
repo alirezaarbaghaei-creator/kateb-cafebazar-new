@@ -35,6 +35,8 @@ import {
 } from 'lucide-react';
 import { persianFonts } from '@/data/fonts';
 import { normalizeRichHtml } from '@/lib/richtext';
+import { convertHtmlDigitsToPersian, toPersianDigits } from '@/lib/persianDigits';
+import { loadAllSecondaryFonts } from '@/lib/fontLoader';
 import { usePlanStore } from '@/store/planStore';
 
 const FONT_SIZES = ['12px', '14px', '16px', '18px', '20px', '24px', '28px', '32px', '36px'];
@@ -59,8 +61,8 @@ const HIGHLIGHT_COLORS = [
   { value: '#e2e8f0', name: 'خاکستری' },
 ];
 
-/** Normalizes any stored body (HTML or legacy plain text) into editor HTML. */
-const toEditorHtml = (value: string): string => normalizeRichHtml(value);
+/** Normalizes any stored body (HTML or legacy plain text) into editor HTML with Persian digits. */
+const toEditorHtml = (value: string): string => convertHtmlDigitsToPersian(normalizeRichHtml(value));
 
 interface TButtonProps {
   active?: boolean;
@@ -194,6 +196,19 @@ export function LetterEditor({
         dir: 'rtl',
         class: 'kateb-editor-content',
       },
+      handleTextInput(view, from, to, text) {
+        if (!/[0-9٠-٩]/.test(text)) return false;
+        // Skip converting if typing immediately after a Latin letter (e.g. A4, PDF2, URLs)
+        const charBefore = from > 1 ? view.state.doc.textBetween(from - 1, from, '') : '';
+        if (/[A-Za-z._/@:-]/.test(charBefore)) return false;
+        const converted = toPersianDigits(text);
+        if (converted === text) return false;
+        view.dispatch(view.state.tr.insertText(converted, from, to));
+        return true;
+      },
+      transformPastedText(text) {
+        return toPersianDigits(text);
+      },
     },
     onCreate: ({ editor: e }) => updateCounts(e),
     onUpdate: ({ editor: e }) => {
@@ -203,6 +218,11 @@ export function LetterEditor({
       updateCounts(e);
     },
   });
+
+  // Lazy-load secondary Persian fonts only when the rich editor mounts
+  useEffect(() => {
+    loadAllSecondaryFonts();
+  }, []);
 
   // Sync when the value changes from outside (e.g. another letter loaded).
   useEffect(() => {

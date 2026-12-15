@@ -37,6 +37,7 @@ export function SignatureCanvasOverlay({
     origHeight: number;
     paperW: number;
     paperH: number;
+    scaleFactor: number;
     moved: boolean;
   } | null>(null);
 
@@ -71,6 +72,7 @@ export function SignatureCanvasOverlay({
       origHeight: sig.height,
       paperW: Math.max(rect.width, 200),
       paperH: Math.max(rect.height, 200),
+      scaleFactor: Math.max(0.2, rect.width / Math.max(paper.offsetWidth || rect.width, 1)),
       moved: false,
     };
   };
@@ -95,8 +97,10 @@ export function SignatureCanvasOverlay({
         const nextY = Math.max(0, Math.min(92, d.origYPct + (dy / d.paperH) * 100));
         return { ...s, xPct: Math.round(nextX * 10) / 10, yPct: Math.round(nextY * 10) / 10 };
       } else {
-        // Resize smoothly when dragging the bottom-left corner outward (down or left)
-        const delta = Math.abs(dy) >= Math.abs(dx) ? dy : -dx;
+        // Resize smoothly when dragging the bottom-left corner outward (down or left),
+        // compensated for any CSS transform scale on the A4 paper.
+        const rawDelta = Math.abs(dy) >= Math.abs(dx) ? dy : -dx;
+        const delta = rawDelta / d.scaleFactor;
         const nextH = Math.max(36, Math.min(180, Math.round(d.origHeight + delta)));
         return { ...s, height: nextH };
       }

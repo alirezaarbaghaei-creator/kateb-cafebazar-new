@@ -1,4 +1,10 @@
 import { normalizeRichHtml } from '@/lib/richtext';
+import {
+  parseLetterheadFromHtml,
+  stripLetterheadBlockHtml,
+  getLetterheadFontFamily,
+  type LetterheadConfig,
+} from '@/lib/letterhead';
 
 const DOCX_MIME =
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -164,6 +170,7 @@ interface RunFormat {
   underline?: boolean;
   color?: string | null;
   sizeHalfPt?: number; // OOXML w:sz uses half-points (e.g. 26 = 13pt)
+  fontName?: string;
 }
 
 interface EmbeddedImage {
@@ -189,18 +196,23 @@ function decodeDataUrl(dataUrl: string): { ext: 'png' | 'jpeg'; bytes: Uint8Arra
   }
 }
 
+/**
+ * Emits strict OOXML CT_RPr order:
+ * rFonts -> b -> bCs -> i -> iCs -> color -> sz -> szCs -> u -> rtl
+ */
 function buildRunPropsXml(fmt: RunFormat): string {
+  const font = escXml((fmt.fontName || 'B Nazanin').split(',')[0].trim());
   const parts: string[] = [
-    '<w:rFonts w:ascii="B Nazanin" w:hAnsi="B Nazanin" w:cs="B Nazanin"/>',
-    '<w:rtl/>',
+    `<w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"/>`,
   ];
   if (fmt.bold) parts.push('<w:b/><w:bCs/>');
   if (fmt.italic) parts.push('<w:i/><w:iCs/>');
-  if (fmt.underline) parts.push('<w:u w:val="single"/>');
   if (fmt.color) parts.push(`<w:color w:val="${fmt.color}"/>`);
   if (fmt.sizeHalfPt) {
     parts.push(`<w:sz w:val="${fmt.sizeHalfPt}"/><w:szCs w:val="${fmt.sizeHalfPt}"/>`);
   }
+  if (fmt.underline) parts.push('<w:u w:val="single"/>');
+  parts.push('<w:rtl/>');
   return `<w:rPr>${parts.join('')}</w:rPr>`;
 }
 
@@ -278,6 +290,16 @@ function collectInlineRuns(
   return xml;
 }
 
+/**
+ * Emits strict OOXML CT_PPr order:
+ * pBdr -> shd -> bidi -> spacing -> ind -> jc
+ *
+ * NOTE on Word RTL `<w:jc>`: inside `<w:bidi/>`, Word treats omitted `<w:jc>`
+ * (or `left` = logical start) as visually RIGHT-aligned, and `right` (= logical
+ * end) as visually LEFT-aligned. Mapping visual alignment cleanly here ensures
+ * Persian paragraphs, tables, and letterheads align properly in Word, WPS,
+ * Google Docs, and LibreOffice.
+ */
 function buildParagraphXml(
   runsXml: string,
   opts?: {
@@ -286,26 +308,43 @@ function buildParagraphXml(
     spaceAfter?: number;
     indentRight?: number;
     borderBottom?: boolean;
+    borderTopColor?: string;
     shading?: string;
   },
 ): string {
   const align = opts?.align ?? 'right';
   const before = opts?.spaceBefore ?? 0;
   const after = opts?.spaceAfter ?? 140;
-  const pPrParts: string[] = [
-    '<w:bidi/>',
-    `<w:jc w:val="${align}"/>`,
-    `<w:spacing w:before="${before}" w:after="${after}" w:line="360" w:lineRule="auto"/>`,
-  ];
-  if (opts?.indentRight) {
-    pPrParts.push(`<w:ind w:right="${opts.indentRight}"/>`);
-  }
-  if (opts?.borderBottom) {
-    pPrParts.push('<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="CBD5E1"/></w:pBdr>');
+  const pPrParts: string[] = [];
+
+  if (opts?.borderBottom || opts?.borderTopColor) {
+    const bdr: string[] = [];
+    if (opts.borderTopColor) {
+      bdr.push(`<w:top w:val="single" w:sz="8" w:space="6" w:color="${opts.borderTopColor}"/>`);
+    }
+    if (opts.borderBottom) {
+      bdr.push('<w:bottom w:val="single" w:sz="6" w:space="4" w:color="CBD5E1"/>');
+    }
+    pPrParts.push(`<w:pBdr>${bdr.join('')}</w:pBdr>`);
   }
   if (opts?.shading) {
     pPrParts.push(`<w:shd w:val="clear" w:color="auto" w:fill="${opts.shading}"/>`);
   }
+  pPrParts.push('<w:bidi/>');
+  pPrParts.push(`<w:spacing w:before="${before}" w:after="${after}" w:line="360" w:lineRule="auto"/>`);
+  if (opts?.indentRight) {
+    pPrParts.push(`<w:ind w:start="${opts.indentRight}"/>`);
+  }
+  if (align === 'center') {
+    pPrParts.push('<w:jc w:val="center"/>');
+  } else if (align === 'both') {
+    pPrParts.push('<w:jc w:val="both"/>');
+  } else if (align === 'left') {
+    // Visual left in a <w:bidi/> paragraph = logical end ("right" in OOXML legacy)
+    pPrParts.push('<w:jc w:val="right"/>');
+  }
+  // When align === 'right', omitting <w:jc> lets <w:bidi/> right-align cleanly everywhere.
+
   return `<w:p><w:pPr>${pPrParts.join('')}</w:pPr>${runsXml}</w:p>`;
 }
 
@@ -460,19 +499,146 @@ function convertBlockNodes(parent: Element, images: EmbeddedImage[]): string {
   return xml;
 }
 
+function cleanHex6(hex: string): string {
+  const c = (hex || '#1e3a8a').replace('#', '').trim();
+  if (c.length === 3) {
+    return c.split('').map((ch) => ch + ch).join('').toUpperCase();
+  }
+  return /^[0-9a-fA-F]{6}$/.test(c) ? c.toUpperCase() : '1E3A8A';
+}
+
+function buildLetterheadWordHeaderXml(
+  lh: LetterheadConfig,
+  images: EmbeddedImage[],
+): string {
+  const hex = cleanHex6(lh.primaryColor);
+  const lhFont = getLetterheadFontFamily(lh);
+  const isModern = lh.style === 'modern';
+  const isDouble = lh.style === 'royal' || lh.style === 'legal';
+  const orgText = lh.orgName.trim() || 'نام سازمان یا شرکت';
+  const subText = lh.subtitle.trim();
+
+  const titleColor = isModern ? 'FFFFFF' : hex;
+  const subColor = isModern ? 'E2E8F0' : '475569';
+  const metaLabelColor = isModern ? 'CBD5E1' : '64748B';
+  const metaValColor = isModern ? 'FFFFFF' : '0F172A';
+  const cellFill = isModern ? hex : lh.style === 'royal' ? 'F8FAFC' : 'FFFFFF';
+
+  let preXml = '';
+  if (lh.style === 'classic' || lh.style === 'royal') {
+    preXml = buildParagraphXml(
+      buildTextRunXml('بسمه تعالی', { bold: true, sizeHalfPt: 22, color: hex, fontName: lhFont }),
+      { align: 'center', spaceBefore: 0, spaceAfter: 80 },
+    );
+  }
+
+  let logoRun = '';
+  if (lh.logoDataUrl) {
+    const decoded = decodeDataUrl(lh.logoDataUrl);
+    if (decoded) {
+      const idx = images.length + 1;
+      const rId = `rIdImg${idx}`;
+      const fileName = `image${idx}.${decoded.ext === 'png' ? 'png' : 'jpg'}`;
+      const sideEmu = Math.round(48 * 9525);
+      const img: EmbeddedImage = {
+        rId,
+        fileName,
+        ext: decoded.ext,
+        bytes: decoded.bytes,
+        cx: sideEmu,
+        cy: sideEmu,
+      };
+      images.push(img);
+      logoRun = buildDrawingRunXml(img, idx + 10);
+    }
+  }
+
+  const rightCellParagraphs: string[] = [];
+  if (logoRun) {
+    rightCellParagraphs.push(buildParagraphXml(logoRun, { align: 'right', spaceBefore: 0, spaceAfter: 40 }));
+  }
+  rightCellParagraphs.push(
+    buildParagraphXml(
+      buildTextRunXml(orgText, { bold: true, sizeHalfPt: 32, color: titleColor, fontName: lhFont }),
+      { align: 'right', spaceBefore: 0, spaceAfter: subText ? 40 : 0 },
+    ),
+  );
+  if (subText) {
+    rightCellParagraphs.push(
+      buildParagraphXml(
+        buildTextRunXml(subText, { sizeHalfPt: 22, color: subColor, fontName: lhFont }),
+        { align: 'right', spaceBefore: 0, spaceAfter: 0 },
+      ),
+    );
+  }
+
+  const metaParagraphs: string[] = [];
+  const addMeta = (label: string, val: string) => {
+    if (!val.trim()) return;
+    metaParagraphs.push(
+      buildParagraphXml(
+        buildTextRunXml(`${label}: `, { sizeHalfPt: 20, color: metaLabelColor, fontName: lhFont }) +
+          buildTextRunXml(val.trim(), { bold: true, sizeHalfPt: 20, color: metaValColor, fontName: lhFont }),
+        { align: 'left', spaceBefore: 0, spaceAfter: 30 },
+      ),
+    );
+  };
+  addMeta('شماره', lh.letterNumber);
+  addMeta('تاریخ', lh.letterDate);
+  addMeta('پیوست', lh.attachment);
+  if (metaParagraphs.length === 0) {
+    metaParagraphs.push(buildParagraphXml('', { align: 'left', spaceBefore: 0, spaceAfter: 0 }));
+  }
+
+  const bottomBorderVal = isDouble ? 'double' : 'single';
+  const bottomBorderSz = isModern ? '12' : isDouble ? '12' : '18';
+  const rightAccentBorder =
+    lh.style === 'minimal'
+      ? `<w:tcBorders><w:right w:val="single" w:sz="24" w:space="0" w:color="${hex}"/></w:tcBorders>`
+      : '';
+
+  // Strict OOXML CT_TblPr order: tblW -> bidiVisual -> jc -> tblBorders -> tblLayout -> tblCellMar
+  const tblPr = `<w:tblPr><w:tblW w:w="9412" w:type="dxa"/><w:bidiVisual/><w:jc w:val="center"/><w:tblBorders><w:top w:val="${lh.style === 'royal' || lh.style === 'legal' ? 'single' : 'none'}" w:sz="8" w:space="0" w:color="${hex}"/><w:left w:val="none"/><w:bottom w:val="${bottomBorderVal}" w:sz="${bottomBorderSz}" w:space="0" w:color="${hex}"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/></w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="140" w:type="dxa"/><w:left w:w="160" w:type="dxa"/><w:bottom w:w="140" w:type="dxa"/><w:right w:w="160" w:type="dxa"/></w:tblCellMar></w:tblPr>`;
+
+  const tblGrid = '<w:tblGrid><w:gridCol w:w="6200"/><w:gridCol w:w="3212"/></w:tblGrid>';
+  const shd = `<w:shd w:val="clear" w:color="auto" w:fill="${cellFill}"/>`;
+
+  // Strict OOXML CT_TcPr order: tcW -> tcBorders -> shd -> vAlign
+  const rightCell = `<w:tc><w:tcPr><w:tcW w:w="6200" w:type="dxa"/>${rightAccentBorder}${shd}<w:vAlign w:val="center"/></w:tcPr>${rightCellParagraphs.join('')}</w:tc>`;
+  const leftCell = `<w:tc><w:tcPr><w:tcW w:w="3212" w:type="dxa"/>${shd}<w:vAlign w:val="center"/></w:tcPr>${metaParagraphs.join('')}</w:tc>`;
+
+  return `${preXml}<w:tbl>${tblPr}${tblGrid}<w:tr>${rightCell}${leftCell}</w:tr></w:tbl>${buildParagraphXml('', { spaceBefore: 0, spaceAfter: 160 })}`;
+}
+
+function buildLetterheadWordFooterXml(lh: LetterheadConfig): string {
+  if (!lh.footerText.trim()) return '';
+  const hex = cleanHex6(lh.primaryColor);
+  const lhFont = getLetterheadFontFamily(lh);
+  return buildParagraphXml(
+    buildTextRunXml(lh.footerText.trim(), { sizeHalfPt: 20, color: '475569', fontName: lhFont }),
+    { align: 'center', borderTopColor: hex, spaceBefore: 320, spaceAfter: 60 },
+  );
+}
+
 /**
  * Builds a genuine OOXML `.docx` ZIP package (WordprocessingML) with full
- * Persian RTL support, real Word tables, inline formatting, and embedded
- * signature images. Opens cleanly in Microsoft Word, Google Docs, WPS, and LibreOffice.
+ * Persian RTL support, real Word tables, custom Pro letterheads, inline
+ * formatting, and embedded signature images.
  */
 export function buildDocxBlob(content: string): Blob {
   const html = normalizeRichHtml(content);
+  const letterhead = parseLetterheadFromHtml(html) ?? parseLetterheadFromHtml(content);
+  const bodyHtml = stripLetterheadBlockHtml(html);
+
   const parser = new DOMParser();
-  const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html');
+  const doc = parser.parseFromString(`<div>${bodyHtml}</div>`, 'text/html');
   const root = doc.body.firstElementChild ?? doc.body;
 
   const images: EmbeddedImage[] = [];
-  const bodyXml = convertBlockNodes(root, images) || buildParagraphXml('');
+  const headerXml = letterhead ? buildLetterheadWordHeaderXml(letterhead, images) : '';
+  const mainXml = convertBlockNodes(root, images) || buildParagraphXml('');
+  const footerXml = letterhead ? buildLetterheadWordFooterXml(letterhead) : '';
+  const bodyXml = `${headerXml}${mainXml}${footerXml}`;
 
   const documentXml = `${XML_DECL}
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
@@ -501,14 +667,13 @@ export function buildDocxBlob(content: string): Blob {
     <w:pPrDefault>
       <w:pPr>
         <w:bidi/>
-        <w:jc w:val="right"/>
         <w:spacing w:after="140" w:line="360" w:lineRule="auto"/>
       </w:pPr>
     </w:pPrDefault>
   </w:docDefaults>
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
     <w:name w:val="Normal"/>
-    <w:pPr><w:bidi/><w:jc w:val="right"/></w:pPr>
+    <w:pPr><w:bidi/></w:pPr>
     <w:rPr><w:rtl/></w:rPr>
   </w:style>
 </w:styles>`;

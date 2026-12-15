@@ -1,5 +1,4 @@
 import { motion } from 'framer-motion';
-import { PenLine } from 'lucide-react';
 
 interface KatebLoaderProps {
   title?: string;
@@ -16,7 +15,7 @@ export function KatebLoader({
     <div
       className={
         fullScreen
-          ? 'min-h-screen flex flex-col items-center justify-center bg-gradient-to-b from-slate-50 via-sky-50/40 to-slate-100 px-6 text-center'
+          ? 'min-h-screen flex flex-col items-center justify-center bg-gradient-to-b from-white via-sky-50/40 to-slate-50 px-6 text-center'
           : 'flex flex-col items-center justify-center py-16 px-4 text-center'
       }
       dir="rtl"
@@ -24,21 +23,25 @@ export function KatebLoader({
       <div className="relative mb-5 flex items-center justify-center">
         {/* Soft pulsing brand halo */}
         <motion.div
-          animate={{ scale: [1, 1.22, 1], opacity: [0.35, 0.12, 0.35] }}
+          animate={{ scale: [1, 1.18, 1], opacity: [0.3, 0.1, 0.3] }}
           transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
-          className="absolute h-20 w-20 rounded-3xl bg-gradient-to-br from-sky-400 to-indigo-500 blur-md"
+          className="absolute h-24 w-24 rounded-3xl bg-sky-400/50 blur-xl"
         />
-        {/* Brand emblem */}
+        {/* Main Kateb logo centered */}
         <motion.div
           animate={{ y: [0, -4, 0] }}
           transition={{ duration: 1.8, repeat: Infinity, ease: 'easeInOut' }}
-          className="relative flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-slate-900 via-sky-700 to-teal-500 text-white shadow-xl shadow-sky-600/25"
+          className="relative flex h-20 w-20 items-center justify-center rounded-2xl overflow-hidden shadow-xl shadow-sky-600/20"
         >
-          <PenLine className="h-8 w-8" />
+          <img
+            src="/kateb-logo.png"
+            alt="لوگوی کاتب"
+            className="h-full w-full object-contain"
+          />
         </motion.div>
       </div>
 
-      <p className="text-base font-bold text-slate-900">{title}</p>
+      <p className="text-base font-extrabold text-slate-900">{title}</p>
       <p className="mt-1 text-xs text-slate-500">{subtitle}</p>
 
       {/* Smooth animated loading dots */}

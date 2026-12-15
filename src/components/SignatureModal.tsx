@@ -15,9 +15,10 @@ export interface LetterSignature {
   id: string;
   dataUrl: string;
   label: string;
-  xPct: number; // 0..88 (% from left edge of paper)
-  yPct: number; // 0..92 (% from top edge of paper)
+  xPct: number; // 0..88 (% from left edge of A4 page)
+  yPct: number; // 0..92 (% from top edge of A4 page)
   height: number; // 36..180 px
+  pageIndex?: number; // 0-based A4 page index (undefined = last page for legacy docs)
 }
 
 function escapeAttr(s: string): string {
@@ -38,6 +39,7 @@ export function renderSignaturesHtml(signatures: LetterSignature[]): string {
         xPct: Math.round(s.xPct * 10) / 10,
         yPct: Math.round(s.yPct * 10) / 10,
         height: Math.round(s.height),
+        ...(typeof s.pageIndex === 'number' ? { pageIndex: s.pageIndex } : {}),
       })),
     ),
   );
@@ -48,10 +50,14 @@ export function renderSignaturesHtml(signatures: LetterSignature[]): string {
       const x = Math.max(0, Math.min(88, Math.round(s.xPct * 10) / 10));
       const y = Math.max(0, Math.min(92, Math.round(s.yPct * 10) / 10));
       const align = x < 33 ? 'left' : x > 60 ? 'right' : 'center';
+      const pageClass =
+        typeof s.pageIndex === 'number' && s.pageIndex >= 0
+          ? ` kateb-sig-page-${s.pageIndex}`
+          : '';
       const labelHtml = s.label.trim()
         ? `<div class="kateb-sig-label" style="font-size: 11px; color: #475569; margin-top: 3px; white-space: nowrap;">${escapeAttr(s.label.trim())}</div>`
         : '';
-      return `<div class="kateb-sig-item" style="position: absolute; left: ${x}%; top: ${y}%; z-index: 10; text-align: ${align};"><img src="${s.dataUrl}" alt="امضا" style="height: ${h}px; width: auto; max-width: ${Math.round(h * 3.2)}px; display: block; margin: 0 auto;" />${labelHtml}</div>`;
+      return `<div class="kateb-sig-item${pageClass}" style="position: absolute; left: ${x}%; top: ${y}%; z-index: 10; text-align: ${align};"><img src="${s.dataUrl}" alt="امضا" style="height: ${h}px; width: auto; max-width: ${Math.round(h * 3.2)}px; display: block; margin: 0 auto;" />${labelHtml}</div>`;
     })
     .join('');
 
@@ -116,6 +122,14 @@ export function parseSignaturesFromHtml(html: string): LetterSignature[] {
           ? m.label
           : (labelEl?.textContent ?? '').trim();
 
+        const classMatch = /kateb-sig-page-(\d+)/i.exec(itemEl?.className || '');
+        const parsedPage =
+          typeof m.pageIndex === 'number' && m.pageIndex >= 0
+            ? m.pageIndex
+            : classMatch
+              ? parseInt(classMatch[1], 10)
+              : undefined;
+
         return {
           id: m.id || `sig-${idx + 1}`,
           dataUrl: img.getAttribute('src') || '',
@@ -123,6 +137,7 @@ export function parseSignaturesFromHtml(html: string): LetterSignature[] {
           xPct: Number.isFinite(parsedX) ? parsedX : fallbackX,
           yPct: Number.isFinite(parsedY) ? parsedY : fallbackY,
           height: Number.isFinite(parsedH) ? parsedH : 76,
+          ...(typeof parsedPage === 'number' && Number.isFinite(parsedPage) ? { pageIndex: parsedPage } : {}),
         };
       })
       .filter((s) => Boolean(s.dataUrl));

@@ -1,7 +1,28 @@
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
-import { looksLikeHtml, sanitizeLetterHtml, htmlToPlainText } from '@/lib/richtext';
+import { looksLikeHtml, sanitizeLetterHtml, htmlToPlainText, normalizeRichHtml } from '@/lib/richtext';
 import { persianFonts, type PersianFont, type PersianFontId } from '@/data/fonts';
+import { parseSignaturesFromHtml, type LetterSignature } from '@/components/SignatureModal';
+import {
+  paginateLetterHtml,
+  stripSignatureBlockHtml,
+  hasLetterheadOnPage,
+  getPageBodyPaddingTop,
+  getPageBodyPaddingBottom,
+  A4_PAGE_WIDTH,
+  A4_PAGE_HEIGHT,
+  A4_PADDING_X,
+  A4_FONT_SIZE,
+  A4_LINE_HEIGHT,
+} from '@/lib/a4Pagination';
+import {
+  parseLetterheadFromHtml,
+  stripLetterheadBlockHtml,
+  renderLetterheadHeaderHtml,
+  renderLetterheadFooterHtml,
+  getLetterheadFontFamily,
+} from '@/lib/letterhead';
+import { ensureFontStylesheet } from '@/lib/fontLoader';
 
 export { persianFonts, type PersianFont, type PersianFontId };
 
@@ -30,18 +51,17 @@ export async function exportToPDFBlob(
 ): Promise<Blob | null> {
   if (!options?.content) return null;
 
-  // Formatted (HTML) letter bodies go through the rich renderer so fonts,
-  // sizes, colors, alignment and lists survive the export. If that renderer
-  // fails (html2canvas can choke on some WebView/CSS combos) we fall back to
-  // the plain-text canvas renderer instead of returning nothing at all.
+  // Always try the discrete A4 WYSIWYG HTML renderer first (normalizing plain text
+  // into HTML too) so every exported PDF matches the Word-like A4 preview 1:1
+  // with exact signature coordinates, page numbers, and zero sliced text lines.
+  try {
+    const richBlob = await exportRichHtmlToPdfBlob(options);
+    if (richBlob) return richBlob;
+    console.warn('[pdf] Rich renderer returned no output; falling back to plain text.');
+  } catch (err) {
+    console.error('[pdf] Rich renderer failed; falling back to plain text.', err);
+  }
   if (looksLikeHtml(options.content)) {
-    try {
-      const richBlob = await exportRichHtmlToPdfBlob(options);
-      if (richBlob) return richBlob;
-      console.warn('[pdf] Rich renderer returned no output; falling back to plain text.');
-    } catch (err) {
-      console.error('[pdf] Rich renderer failed; falling back to plain text.', err);
-    }
     options = { ...options, content: htmlToPlainText(options.content) };
   }
 
@@ -348,99 +368,220 @@ function computeSmartPageSlices(
   return slices;
 }
 
+function escapeHtmlText(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderPageSignaturesDom(sigs: LetterSignature[]): string {
+  return sigs
+    .map((sig) => {
+      const h = Math.max(36, Math.min(180, Math.round(sig.height || 76)));
+      const x = Math.max(0, Math.min(88, sig.xPct));
+      const y = Math.max(0, Math.min(92, sig.yPct));
+      const align = x < 33 ? 'left' : x > 60 ? 'right' : 'center';
+      const labelHtml = sig.label.trim()
+        ? `<div style="font-size:11px;color:#475569;margin-top:3px;white-space:nowrap;text-align:center;">${escapeHtmlText(sig.label.trim())}</div>`
+        : '';
+      return `<div style="position:absolute;left:${x}%;top:${y}%;z-index:20;text-align:${align};pointer-events:none;">
+        <img src="${sig.dataUrl}" alt="امضا" style="height:${h}px;width:auto;max-width:${Math.round(h * 3.2)}px;display:block;margin:0 auto;" />
+        ${labelHtml}
+      </div>`;
+    })
+    .join('');
+}
+
 /**
- * Renders a formatted (HTML) letter body to PDF pages via html2canvas so that
- * fonts, sizes, colors, alignment, lists and spacing survive the export.
- * The body is laid out off-screen at A4 width, then sliced into page-sized
- * canvas chunks (padding + optional watermark applied per page).
+ * html2canvas has a known RTL bug where native <ol>/<ul> list markers
+ * (`list-style-position: outside`) render on the far LEFT edge and collide
+ * with Persian text. Replacing native markers with explicit RTL inline Persian
+ * numbers/bullets and enforcing `direction: rtl` guarantees 100% accurate RTL
+ * alignment in exported PDFs.
+ */
+function normalizeRtlDomForCanvas(root: HTMLElement): void {
+  const body = root.querySelector('.kateb-letter-body') as HTMLElement | null;
+  if (!body) return;
+
+  body.style.direction = 'rtl';
+
+  // Enforce explicit RTL direction on block text nodes without overriding intentional text-align
+  body.querySelectorAll('p, h1, h2, h3, h4, blockquote, td, th').forEach((node) => {
+    const el = node as HTMLElement;
+    el.setAttribute('dir', 'rtl');
+    el.style.direction = 'rtl';
+    if (!el.style.textAlign) {
+      el.style.textAlign = 'right';
+    }
+  });
+
+  // Replace native list markers with explicit RTL inline markers
+  body.querySelectorAll('ol, ul').forEach((listNode) => {
+    const list = listNode as HTMLElement;
+    const isOrdered = list.tagName.toLowerCase() === 'ol';
+    const startNum = isOrdered ? parseInt(list.getAttribute('start') || '1', 10) || 1 : 1;
+
+    list.setAttribute('dir', 'rtl');
+    list.style.direction = 'rtl';
+    list.style.listStyle = 'none';
+    list.style.paddingRight = '1.2em';
+    list.style.paddingLeft = '0';
+    list.style.margin = '0.5em 0';
+
+    const items = Array.from(list.children).filter((c) => c.tagName.toLowerCase() === 'li');
+    items.forEach((itemNode, idx) => {
+      const li = itemNode as HTMLElement;
+      li.setAttribute('dir', 'rtl');
+      li.style.direction = 'rtl';
+      li.style.listStyle = 'none';
+      if (!li.style.textAlign) {
+        li.style.textAlign = 'right';
+      }
+
+      const marker = document.createElement('span');
+      marker.textContent = isOrdered ? `${(startNum + idx).toLocaleString('fa-IR')}. ` : '• ';
+      marker.style.cssText = 'display:inline;font-weight:700;color:#334155;margin-left:4px;';
+
+      // TipTap wraps <li> contents in <p>; insert inside the first <p> so it stays on the same line
+      const firstP = li.firstElementChild;
+      if (firstP && firstP.tagName.toLowerCase() === 'p') {
+        firstP.insertBefore(marker, firstP.firstChild);
+      } else {
+        li.insertBefore(marker, li.firstChild);
+      }
+    });
+  });
+}
+
+/**
+ * Renders each discrete A4 page (produced by the shared paginateLetterHtml engine)
+ * at exact 794×1123px dimensions with its page-anchored signatures and page number
+ * footer. Guarantees 100% WYSIWYG parity with Preview.tsx and zero sliced text.
  */
 async function exportRichHtmlToPdfBlob(options: PdfExportOptions): Promise<Blob | null> {
   const fontId = options.fontId ?? 'vazirmatn';
   const fontFamily = getFontFamily(fontId);
   const hasWatermark = !!options.watermark;
-  const contentCssW = PAGE_WIDTH_PX - PADDING_X * 2;
-  const usableHeightCss = PAGE_HEIGHT_PX - PADDING_Y * 2;
-
   const watermarkLabel = (options.watermark ?? '').replace(/^\n+/g, '').trim();
-  const watermarkHtml = watermarkLabel
-    ? `<div style="margin-top:28px;border-top:1px solid #e2e8f0;padding-top:10px;color:#94a3b8;font-size:12px;text-align:right">${watermarkLabel}</div>`
-    : '';
 
-  const holder = document.createElement('div');
-  holder.className = 'kateb-letter-body';
-  holder.dir = 'rtl';
-  holder.style.cssText = [
-    'position:fixed',
-    'left:-10000px',
-    'top:0',
-    `width:${contentCssW}px`,
-    `min-height:${usableHeightCss}px`,
-    'box-sizing:border-box',
-    'padding:0',
-    'margin:0',
-    'background:#ffffff',
-    'color:#1e293b',
-    `font-family:${fontFamily},Tahoma,sans-serif`,
-    'font-size:17px',
-    'line-height:2',
-    'text-align:right',
-  ].join(';');
-  holder.innerHTML = sanitizeLetterHtml(options.content) + watermarkHtml;
-  document.body.appendChild(holder);
+  ensureFontStylesheet(fontFamily);
+  await ensureFontsLoaded(fontFamily);
+
+  const normalized = normalizeRichHtml(options.content);
+  const allSignatures = parseSignaturesFromHtml(normalized);
+  const letterhead = parseLetterheadFromHtml(normalized);
+  if (letterhead) {
+    const lhFont = getLetterheadFontFamily(letterhead);
+    if (lhFont && lhFont !== fontFamily) {
+      ensureFontStylesheet(lhFont);
+      await ensureFontsLoaded(lhFont);
+    }
+  }
+  const bodyHtml = sanitizeLetterHtml(stripLetterheadBlockHtml(stripSignatureBlockHtml(normalized)));
+  const pages = paginateLetterHtml(bodyHtml, fontFamily, letterhead);
+  const totalPages = Math.max(1, pages.length);
+
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pdfW = pdf.internal.pageSize.getWidth();
+  const pdfH = pdf.internal.pageSize.getHeight();
+
+  const stage = document.createElement('div');
+  stage.style.cssText = 'position:fixed;left:-12000px;top:0;z-index:-1;pointer-events:none;';
+  document.body.appendChild(stage);
 
   try {
-    await ensureFontsLoaded(fontFamily);
-    // Give webfonts a beat to actually rasterize before capture.
-    await new Promise((r) => setTimeout(r, 150));
+    for (let p = 0; p < totalPages; p++) {
+      const pageSigs = allSignatures.filter((s) => {
+        const target =
+          typeof s.pageIndex === 'number' && s.pageIndex >= 0
+            ? Math.min(totalPages - 1, s.pageIndex)
+            : totalPages - 1;
+        return target === p;
+      });
 
-    const src = await html2canvas(holder, {
-      scale: SCALE,
-      backgroundColor: '#ffffff',
-      logging: false,
-      useCORS: true,
-    });
+      const showLh = hasLetterheadOnPage(letterhead, p);
+      const padTop = getPageBodyPaddingTop(letterhead, p);
+      const padBottom = getPageBodyPaddingBottom(letterhead, p);
 
-    const usableDevice = Math.round(usableHeightCss * SCALE);
-    const slices = computeSmartPageSlices(src, usableDevice);
+      const pageEl = document.createElement('div');
+      pageEl.dir = 'rtl';
+      pageEl.style.cssText = [
+        'position:relative',
+        `width:${A4_PAGE_WIDTH}px`,
+        `height:${A4_PAGE_HEIGHT}px`,
+        `padding:${padTop}px ${A4_PADDING_X}px ${padBottom}px ${A4_PADDING_X}px`,
+        'box-sizing:border-box',
+        'background:#ffffff',
+        'color:#1e293b',
+        `font-family:${fontFamily},Tahoma,sans-serif`,
+        `font-size:${A4_FONT_SIZE}px`,
+        `line-height:${A4_LINE_HEIGHT}`,
+        'text-align:right',
+        'overflow:hidden',
+      ].join(';');
 
-    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-    const pdfW = pdf.internal.pageSize.getWidth();
-    const imgW = pdfW;
-    const imgH = (PAGE_HEIGHT_PX * imgW) / PAGE_WIDTH_PX;
+      const lhHeaderHtml = showLh && letterhead ? renderLetterheadHeaderHtml(letterhead) : '';
+      const lhFooterHtml = showLh && letterhead ? renderLetterheadFooterHtml(letterhead) : '';
 
-    for (let p = 0; p < slices.length; p++) {
-      const page = document.createElement('canvas');
-      page.width = PAGE_WIDTH_PX * SCALE;
-      page.height = PAGE_HEIGHT_PX * SCALE;
-      const ctx = page.getContext('2d');
-      if (!ctx) return null;
+      const watermarkFooterHtml = watermarkLabel
+        ? `<div style="position:absolute;right:${A4_PADDING_X}px;left:${A4_PADDING_X}px;bottom:${showLh && letterhead?.footerText?.trim() ? 76 : 44}px;border-top:1px solid #e2e8f0;padding-top:8px;color:#94a3b8;font-size:12px;text-align:right;">${escapeHtmlText(watermarkLabel)}</div>`
+        : '';
 
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, page.width, page.height);
+      const pageNumberHtml = `<div style="position:absolute;left:0;right:0;bottom:20px;text-align:center;color:#94a3b8;font-size:12px;font-weight:500;">صفحه ${(p + 1).toLocaleString('fa-IR')} از ${totalPages.toLocaleString('fa-IR')}</div>`;
+
+      pageEl.innerHTML = `
+        ${lhHeaderHtml}
+        <div class="kateb-letter-body" dir="rtl" style="font-family:${fontFamily},Tahoma,sans-serif;font-size:${A4_FONT_SIZE}px;line-height:${A4_LINE_HEIGHT};color:#1e293b;text-align:right;overflow-wrap:anywhere;word-break:break-word;">
+          ${pages[p] ?? ''}
+        </div>
+        ${watermarkFooterHtml}
+        ${lhFooterHtml}
+        ${pageNumberHtml}
+        ${renderPageSignaturesDom(pageSigs)}
+      `;
+
+      stage.innerHTML = '';
+      stage.appendChild(pageEl);
+      normalizeRtlDomForCanvas(pageEl);
+
+      // Ensure any embedded signature images are decoded before rasterizing
+      const imgs = Array.from(pageEl.querySelectorAll('img'));
+      await Promise.all(
+        imgs.map((img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise<void>((res) => {
+                img.onload = () => res();
+                img.onerror = () => res();
+              }),
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 60));
+
+      const canvas = await html2canvas(pageEl, {
+        width: A4_PAGE_WIDTH,
+        height: A4_PAGE_HEIGHT,
+        scale: SCALE,
+        backgroundColor: '#ffffff',
+        logging: false,
+        useCORS: true,
+      });
 
       if (hasWatermark) {
-        ctx.save();
-        ctx.scale(SCALE, SCALE);
-        drawWatermark(ctx, fontFamily);
-        ctx.restore();
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.save();
+          ctx.scale(SCALE, SCALE);
+          drawWatermark(ctx, fontFamily);
+          ctx.restore();
+        }
       }
 
-      const { sy, sh } = slices[p];
-      ctx.drawImage(
-        src,
-        0,
-        sy,
-        src.width,
-        sh,
-        PADDING_X * SCALE,
-        PADDING_Y * SCALE,
-        src.width,
-        sh,
-      );
-
-      const imgData = page.toDataURL('image/jpeg', 0.92);
+      const imgData = canvas.toDataURL('image/jpeg', 0.93);
       if (p > 0) pdf.addPage();
-      pdf.addImage(imgData, 'JPEG', 0, 0, imgW, imgH);
+      pdf.addImage(imgData, 'JPEG', 0, 0, pdfW, pdfH);
     }
 
     return pdf.output('blob');
@@ -448,6 +589,6 @@ async function exportRichHtmlToPdfBlob(options: PdfExportOptions): Promise<Blob 
     console.error('[pdf] Rich HTML to PDF failed.', err);
     return null;
   } finally {
-    document.body.removeChild(holder);
+    stage.remove();
   }
 }

@@ -18,7 +18,36 @@ import {
   Sparkles,
   PenTool,
   Lock,
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
+  ChevronLeft,
+  ChevronRight,
+  LayoutTemplate,
 } from 'lucide-react';
+import {
+  paginateLetterHtml,
+  stripSignatureBlockHtml,
+  hasLetterheadOnPage,
+  getPageBodyPaddingTop,
+  getPageBodyPaddingBottom,
+  A4_PAGE_WIDTH,
+  A4_PAGE_HEIGHT,
+  A4_PADDING_X,
+  A4_FONT_SIZE,
+  A4_LINE_HEIGHT,
+} from '@/lib/a4Pagination';
+import {
+  parseLetterheadFromHtml,
+  stripLetterheadBlockHtml,
+  renderLetterheadMarkerHtml,
+  renderLetterheadHeaderHtml,
+  renderLetterheadFooterHtml,
+  getLetterheadFontFamily,
+  type LetterheadConfig,
+} from '@/lib/letterhead';
+import { ensureFontStylesheet } from '@/lib/fontLoader';
+import { LetterheadModal } from '@/components/LetterheadModal';
 import { getItem as storageGet, setItem as storageSet } from '@/lib/safeStorage';
 import { useAppStore } from '@/store/appStore';
 import { useArchiveStore } from '@/store/archiveStore';
@@ -92,6 +121,7 @@ export function Preview() {
   const [popupRating, setPopupRating] = useState(0);
   const [popupSubmitted, setPopupSubmitted] = useState(false);
   const [showSignatureModal, setShowSignatureModal] = useState(false);
+  const [showLetterheadModal, setShowLetterheadModal] = useState(false);
   const [selectedSigId, setSelectedSigId] = useState<string | null>(null);
   const ratingPopupKey = activeLetterType ? `kateb_rated_${activeLetterType.id}` : '';
 
@@ -105,20 +135,73 @@ export function Preview() {
   const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
 
   const paperRef = useRef<HTMLDivElement>(null);
+  const a4ViewportRef = useRef<HTMLDivElement>(null);
   const [letter, setLetter] = useState<GeneratedLetter | null>(null);
+
+  const [a4FitScale, setA4FitScale] = useState(1);
+  const [zoomMode, setZoomMode] = useState<'fit' | 'custom'>('fit');
+  const [customZoom, setCustomZoom] = useState(1);
+  const [pages, setPages] = useState<string[]>(['']);
+  const [activePageIdx, setActivePageIdx] = useState(0);
+
+  // Measure the available viewport width so the 794px A4 sheet auto-fits mobile screens
+  useEffect(() => {
+    const el = a4ViewportRef.current;
+    if (!el || isEditing) return;
+    const updateFit = () => {
+      const innerW = Math.max(240, el.clientWidth - 16);
+      setA4FitScale(Math.min(1, Math.max(0.32, innerW / A4_PAGE_WIDTH)));
+    };
+    updateFit();
+    const ro = new ResizeObserver(updateFit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isEditing, generatedContent]);
+
+  const effectiveScale = zoomMode === 'fit' ? a4FitScale : customZoom;
+  const pageCount = Math.max(1, pages.length);
+  const safePageIdx = Math.min(activePageIdx, pageCount - 1);
+
+  const handleZoomIn = () => {
+    const base = zoomMode === 'fit' ? a4FitScale : customZoom;
+    setZoomMode('custom');
+    setCustomZoom(Math.min(1.5, Math.round((base + 0.15) * 100) / 100));
+  };
+
+  const handleZoomOut = () => {
+    const base = zoomMode === 'fit' ? a4FitScale : customZoom;
+    setZoomMode('custom');
+    setCustomZoom(Math.max(0.32, Math.round((base - 0.15) * 100) / 100));
+  };
+
+  const handleToggleFitZoom = () => {
+    if (zoomMode === 'fit' && a4FitScale < 0.95) {
+      setZoomMode('custom');
+      setCustomZoom(1);
+    } else {
+      setZoomMode('fit');
+    }
+  };
 
   // Content as persisted in the archive when Preview opened. Confirmed edits
   // are staged via setGeneratedContent and only reach the archive on Save,
   // so comparing against this tells whether anything is still unsaved.
   const originalContentRef = useRef<string | null>(null);
 
-  // Snapshot signature block before opening LetterEditor (TipTap doesn't have an Image node,
-  // so re-attaching the signature on confirm prevents editing text from erasing the user's signature).
+  // Snapshot signature & letterhead blocks before opening LetterEditor (TipTap doesn't
+  // keep custom hidden metadata or signature images, so re-attaching them on confirm
+  // prevents editing text from erasing the user's signature or letterhead).
   const preservedSigRef = useRef<string>('');
+  const preservedLetterheadRef = useRef<string>('');
 
   const extractSignatureBlock = (html: string): string => {
     const parsed = parseSignaturesFromHtml(html);
     return parsed.length > 0 ? renderSignaturesHtml(parsed) : '';
+  };
+
+  const extractLetterheadMarker = (html: string): string => {
+    const parsed = parseLetterheadFromHtml(html);
+    return parsed ? renderLetterheadMarkerHtml(parsed) : '';
   };
 
   // Single confirm path for BOTH inline and fullscreen editors: stage the
@@ -127,11 +210,15 @@ export function Preview() {
   // For manual letters, persist immediately to the archive so edits are
   // never lost even if the user navigates away without tapping Save.
   const confirmEdit = async (content: string) => {
-    const finalContent =
-      preservedSigRef.current && !/class="kateb-signature-block"/i.test(content)
-        ? `${content}${preservedSigRef.current}`
-        : content;
+    let finalContent = content;
+    if (preservedLetterheadRef.current && !/class="kateb-letterhead-data"/i.test(finalContent)) {
+      finalContent = `${preservedLetterheadRef.current}${finalContent}`;
+    }
+    if (preservedSigRef.current && !/class="kateb-signature-block"/i.test(finalContent)) {
+      finalContent = `${finalContent}${preservedSigRef.current}`;
+    }
     preservedSigRef.current = '';
+    preservedLetterheadRef.current = '';
     setIsEditing(false);
     setGeneratedContent(finalContent);
     setEditContent(finalContent);
@@ -204,9 +291,14 @@ export function Preview() {
 
   const getFullContentToSave = () => {
     if (!isEditing) return generatedContent;
-    return preservedSigRef.current && !/class="kateb-signature-block"/i.test(editContent)
-      ? `${editContent}${preservedSigRef.current}`
-      : editContent;
+    let out = editContent;
+    if (preservedLetterheadRef.current && !/class="kateb-letterhead-data"/i.test(out)) {
+      out = `${preservedLetterheadRef.current}${out}`;
+    }
+    if (preservedSigRef.current && !/class="kateb-signature-block"/i.test(out)) {
+      out = `${out}${preservedSigRef.current}`;
+    }
+    return out;
   };
 
   const handleSave = async () => {
@@ -422,37 +514,84 @@ export function Preview() {
     ) ||
     /(امضا|امضاء|با\s*تجدید\s*احترام|با\s*احترام|متعهد|تاییدیه)/i.test(displayContent);
 
-  const stripSignatureBlock = (html: string): string => {
-    if (!html || !/kateb-signature-block/i.test(html)) return html;
-    try {
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html');
-      const root = doc.body.firstElementChild;
-      if (!root) return html;
-      root.querySelectorAll('.kateb-signature-block').forEach((el) => el.remove());
-      return root.innerHTML.trim();
-    } catch {
-      return html.replace(/<div[^>]*class="kateb-signature-block"[^>]*>[\s\S]*<\/div>/gi, '').trim();
-    }
+  const stripSignatureBlock = stripSignatureBlockHtml;
+
+  const currentLetterhead = parseLetterheadFromHtml(displayHtml);
+  const letterheadKey = currentLetterhead ? JSON.stringify(currentLetterhead) : '';
+
+  const rebuildFullHtml = (
+    rawBody: string,
+    nextSigs: LetterSignature[],
+    nextLh: LetterheadConfig | null,
+  ): string => {
+    const cleanBody = stripLetterheadBlockHtml(stripSignatureBlock(normalizeRichHtml(rawBody)));
+    const lhMarker = renderLetterheadMarkerHtml(nextLh);
+    const sigBlock = renderSignaturesHtml(nextSigs);
+    return `${lhMarker}${cleanBody}${sigBlock}`;
   };
 
   const handleSaveSignatures = (nextSigs: LetterSignature[]) => {
-    const baseHtml = stripSignatureBlock(normalizeRichHtml(displayContent));
-    const sigBlock = renderSignaturesHtml(nextSigs);
-    const nextContent = sigBlock ? `${baseHtml}${sigBlock}` : baseHtml;
+    const nextContent = rebuildFullHtml(displayContent, nextSigs, currentLetterhead);
     setGeneratedContent(nextContent);
     setEditContent(nextContent);
     setHasUnsavedEdits(true);
   };
 
+  const handleSaveLetterhead = (nextLh: LetterheadConfig | null) => {
+    const nextContent = rebuildFullHtml(displayContent, currentSignatures, nextLh);
+    setGeneratedContent(nextContent);
+    setEditContent(nextContent);
+    setHasUnsavedEdits(true);
+    setShowLetterheadModal(false);
+  };
+
   const handleAddSignature = (sig: LetterSignature) => {
-    const next = [...currentSignatures, sig];
+    const next = [...currentSignatures, { ...sig, pageIndex: safePageIdx }];
     handleSaveSignatures(next);
     setSelectedSigId(sig.id);
     setShowSignatureModal(false);
   };
 
-  const bodyWithoutSignaturesHtml = stripSignatureBlock(displayHtml);
+  const bodyWithoutSignaturesHtml = stripLetterheadBlockHtml(stripSignatureBlock(displayHtml));
+
+  // Paginate letter HTML into discrete A4 pages matching pdfExport.ts 1:1
+  useEffect(() => {
+    if (!bodyWithoutSignaturesHtml || isEditing) return;
+    if (currentLetterhead) {
+      ensureFontStylesheet(getLetterheadFontFamily(currentLetterhead));
+    }
+    let cancelled = false;
+    const run = () => {
+      if (cancelled) return;
+      const computed = paginateLetterHtml(bodyWithoutSignaturesHtml, 'Vazirmatn', currentLetterhead);
+      setPages(computed);
+      setActivePageIdx((prev) => Math.min(prev, Math.max(0, computed.length - 1)));
+    };
+    run();
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(run).catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bodyWithoutSignaturesHtml, isEditing, letterheadKey]);
+
+  const getSignaturePage = (sig: LetterSignature): number => {
+    if (typeof sig.pageIndex === 'number' && sig.pageIndex >= 0) {
+      return Math.min(pageCount - 1, sig.pageIndex);
+    }
+    // Legacy signatures without pageIndex belong to the last page
+    return Math.max(0, pageCount - 1);
+  };
+
+  const activePageSignatures = currentSignatures.filter((s) => getSignaturePage(s) === safePageIdx);
+
+  const handleChangeActivePageSignatures = (updatedPageSigs: LetterSignature[]) => {
+    const otherPageSigs = currentSignatures.filter((s) => getSignaturePage(s) !== safePageIdx);
+    const tagged = updatedPageSigs.map((s) => ({ ...s, pageIndex: safePageIdx }));
+    handleSaveSignatures([...otherPageSigs, ...tagged]);
+  };
 
   if (!generatedContent) {
     return (
@@ -471,12 +610,13 @@ export function Preview() {
 
   return (
     <div className="space-y-5">
-      {/* Toolbar */}
-      <div className="space-y-2">
-        <div className="flex items-center gap-3">
+      {/* Toolbar — mobile-first, zero horizontal overflow */}
+      <div className="space-y-2.5 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
             onClick={handleBack}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl glass text-slate-600 hover:text-slate-900 shadow-glass"
+            aria-label="بازگشت"
           >
             <ArrowRight className="h-5 w-5" />
           </button>
@@ -488,111 +628,141 @@ export function Preview() {
                 setHasUnsavedEdits(true);
               }}
               placeholder="عنوان مکتوب"
-              className="w-full bg-transparent text-base font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none"
+              className="w-full min-w-0 bg-transparent text-base font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none truncate"
             />
           </div>
         </div>
-        <div className="flex items-center gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:shrink-0">
-          {isEditing ? (
-            <>
-              <button
-                onClick={() => {
-                  confirmEdit(editContent);
-                }}
-                className="flex items-center gap-1.5 rounded-xl bg-indigo-600 text-white px-4 py-2.5 text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-500/30"
-              >
-                <Check className="h-4 w-4" />
-                <span className="hidden sm:inline">تأیید</span>
-              </button>
-              <button
-                onClick={() => {
-                  setIsEditing(false);
-                  setEditContent(generatedContent);
-                }}
-                className="flex h-10 w-10 items-center justify-center rounded-xl glass text-slate-600 shadow-glass"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </>
-          ) : (
+
+        {isEditing ? (
+          <div className="flex items-center gap-2">
             <button
               onClick={() => {
-                preservedSigRef.current = extractSignatureBlock(generatedContent);
-                setEditContent(stripSignatureBlock(generatedContent));
-                setIsEditing(true);
+                confirmEdit(editContent);
               }}
-              className="flex items-center gap-1.5 rounded-xl glass text-slate-600 px-4 py-2.5 text-sm font-semibold hover:text-slate-900 shadow-glass"
+              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 text-white px-4 py-2.5 text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-500/30"
             >
-              <Pencil className="h-4 w-4" />
-              <span className="hidden sm:inline">ویرایش</span>
+              <Check className="h-4 w-4" />
+              <span>تأیید تغییرات</span>
             </button>
-          )}
-          {!isEditing && (
+            <button
+              onClick={() => {
+                setIsEditing(false);
+                setEditContent(generatedContent);
+              }}
+              className="flex items-center justify-center gap-1.5 rounded-xl glass text-slate-600 px-3.5 py-2.5 text-sm font-semibold shadow-glass"
+            >
+              <X className="h-4 w-4" />
+              <span>انصراف</span>
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            {/* Compact 6-action grid on mobile (2×3), inline flex on desktop */}
+            <div className="grid grid-cols-3 sm:flex sm:items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  preservedSigRef.current = extractSignatureBlock(generatedContent);
+                  preservedLetterheadRef.current = extractLetterheadMarker(generatedContent);
+                  setEditContent(stripLetterheadBlockHtml(stripSignatureBlock(generatedContent)));
+                  setIsEditing(true);
+                }}
+                className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 rounded-xl glass text-slate-700 px-2 sm:px-3 py-2 sm:py-2.5 text-[10px] sm:text-xs font-semibold hover:text-slate-900 shadow-glass transition-colors"
+              >
+                <Pencil className="h-4 w-4 shrink-0" />
+                <span>ویرایش</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isPro) {
+                    openUpgradeModal('pro-letterhead');
+                    return;
+                  }
+                  setShowLetterheadModal(true);
+                }}
+                title={!isPro ? 'سربرگ سفارشی (ویژه طرح حرفه‌ای)' : currentLetterhead ? 'ویرایش یا حذف سربرگ' : 'افزودن سربرگ'}
+                className={`flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 rounded-xl px-2 sm:px-3 py-2 sm:py-2.5 text-[10px] sm:text-xs font-semibold transition-colors shadow-glass ${
+                  !isPro
+                    ? 'glass text-slate-500 border border-slate-200/80 hover:border-amber-300 hover:text-amber-700'
+                    : currentLetterhead
+                      ? 'bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100'
+                      : 'glass text-sky-600 hover:text-sky-800'
+                }`}
+              >
+                {isPro ? <LayoutTemplate className="h-4 w-4 shrink-0" /> : <Lock className="h-4 w-4 shrink-0 text-amber-500" />}
+                <span>{currentLetterhead ? 'سربرگ ✓' : 'سربرگ'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isPro) {
+                    openUpgradeModal('pro-signature');
+                    return;
+                  }
+                  setShowSignatureModal(true);
+                }}
+                title={!isPro ? 'افزودن امضا (ویژه طرح حرفه‌ای)' : hasSignature ? 'تغییر یا حذف امضا' : 'افزودن امضا'}
+                className={`flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 rounded-xl px-2 sm:px-3 py-2 sm:py-2.5 text-[10px] sm:text-xs font-semibold transition-colors shadow-glass ${
+                  !isPro
+                    ? 'glass text-slate-500 border border-slate-200/80 hover:border-amber-300 hover:text-amber-700'
+                    : hasSignature
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                      : 'glass text-indigo-600 hover:text-indigo-800'
+                }`}
+              >
+                {isPro ? <PenTool className="h-4 w-4 shrink-0" /> : <Lock className="h-4 w-4 shrink-0 text-amber-500" />}
+                <span>{hasSignature ? 'امضاها' : 'امضا'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSave}
+                className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 rounded-xl glass text-slate-700 px-2 sm:px-3.5 py-2 sm:py-2.5 text-[10px] sm:text-xs font-semibold hover:text-slate-900 shadow-glass transition-colors"
+              >
+                {saved ? <Check className="h-4 w-4 shrink-0 text-green-500" /> : <Save className="h-4 w-4 shrink-0" />}
+                <span>{saved ? 'ذخیره شد' : 'ذخیره'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 rounded-xl glass text-slate-700 px-2 sm:px-3.5 py-2 sm:py-2.5 text-[10px] sm:text-xs font-semibold hover:text-slate-900 shadow-glass transition-colors"
+              >
+                {copied ? <Check className="h-4 w-4 shrink-0 text-green-500" /> : <Copy className="h-4 w-4 shrink-0" />}
+                <span>{copied ? 'کپی شد' : 'کپی'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleShare}
+                className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 rounded-xl bg-slate-900 text-white px-2 sm:px-3.5 py-2 sm:py-2.5 text-[10px] sm:text-xs font-semibold hover:bg-slate-800 transition-colors shadow-md"
+              >
+                <Share2 className="h-4 w-4 shrink-0" />
+                <span>اشتراک</span>
+              </button>
+            </div>
+
+            {/* Primary Download CTA — full width on mobile, right-aligned on desktop */}
             <button
               type="button"
-              onClick={() => {
-                if (!isPro) {
-                  openUpgradeModal('pro-signature');
-                  return;
-                }
-                setShowSignatureModal(true);
-              }}
-              title={!isPro ? 'افزودن امضا (ویژه طرح حرفه‌ای)' : hasSignature ? 'تغییر یا حذف امضا' : 'افزودن امضا'}
-              className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors shadow-glass ${
-                !isPro
-                  ? 'glass text-slate-400 border border-slate-200/80 hover:border-amber-300 hover:text-amber-700'
-                  : hasSignature
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
-                    : 'glass text-indigo-600 hover:text-indigo-800'
-              }`}
+              onClick={() => setShowDownloadMenu(true)}
+              disabled={isExporting || isExportingWord}
+              aria-label="دانلود فایل (PDF یا Word)"
+              title="دانلود فایل (PDF یا Word)"
+              className="w-full sm:w-auto sm:mr-auto flex items-center justify-center gap-2 rounded-xl bg-gradient-to-l from-indigo-600 to-sky-600 text-white px-4 py-2.5 text-sm font-bold hover:opacity-95 active:scale-[0.99] transition-all shadow-lg shadow-indigo-500/25 disabled:opacity-50"
             >
-              {isPro ? <PenTool className="h-4 w-4" /> : <Lock className="h-4 w-4 text-amber-500" />}
-              <span className="hidden sm:inline">
-                {!isPro ? 'افزودن امضا' : hasSignature ? 'تغییر امضا' : 'افزودن امضا'}
-              </span>
+              {isExporting || isExportingWord ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <FileDown className="h-4 w-4" />
+              )}
+              <span>دانلود PDF / Word</span>
             </button>
-          )}
-
-          <button
-            onClick={handleSave}
-            className="flex items-center gap-1.5 rounded-xl glass text-slate-600 px-4 py-2.5 text-sm font-semibold hover:text-slate-900 shadow-glass"
-          >
-            {saved ? <Check className="h-4 w-4 text-green-500" /> : <Save className="h-4 w-4" />}
-            <span className="hidden sm:inline">{saved ? 'ذخیره شد' : 'ذخیره'}</span>
-          </button>
-
-          <button
-            onClick={handleCopy}
-            className="flex items-center gap-1.5 rounded-xl glass text-slate-600 px-4 py-2.5 text-sm font-semibold hover:text-slate-900 shadow-glass"
-          >
-            {copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
-            <span className="hidden sm:inline">{copied ? 'کپی شد' : 'کپی'}</span>
-          </button>
-
-          <button
-            onClick={handleShare}
-            className="flex items-center gap-1.5 rounded-xl bg-slate-900 text-white px-4 py-2.5 text-sm font-semibold hover:bg-slate-800 transition-colors shadow-lg"
-          >
-            <Share2 className="h-4 w-4" />
-            <span className="hidden sm:inline">اشتراک‌گذاری</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowDownloadMenu(true)}
-            disabled={isExporting || isExportingWord}
-            aria-label="دانلود فایل (PDF یا Word)"
-            title="دانلود فایل (PDF یا Word)"
-            className="flex items-center gap-1.5 rounded-xl bg-indigo-600 text-white px-3.5 py-2.5 text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-500/25 disabled:opacity-50"
-          >
-            {isExporting || isExportingWord ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <FileDown className="h-4 w-4" />
-            )}
-            <span>دانلود</span>
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Unified Download Format Modal (PDF / Word .docx) */}
@@ -935,66 +1105,273 @@ export function Preview() {
         </div>
       )}
 
-      {/* Paper (A4 proportions so signature placement matches PDF & Word 1:1) */}
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-        className="flex justify-center"
-      >
-        <div
-          ref={paperRef}
-          onClick={() => setSelectedSigId(null)}
-          style={!isEditing ? { aspectRatio: '210 / 297' } : undefined}
-          className="paper relative rounded-2xl w-full max-w-[794px] p-5 sm:p-10 md:p-14"
-        >
-          {isEditing ? (
-            <LetterEditor
-              value={editContent}
-              onChange={setEditContent}
-              // Tapping «ویرایش» jumps straight to a full-page editor: on a phone
-              // an editor squeezed into a scrolling page leaves no room to type,
-              // and the wrapped toolbar only fits full width.
-              startFullscreen
-              fullscreenTitle={title || 'ویرایش مکتوب'}
-              onConfirm={() => {
-                confirmEdit(editContent);
-              }}
-              onCancel={() => {
-                setIsEditing(false);
-                setEditContent(generatedContent);
-              }}
-            />
-          ) : (
-            <>
-              <div
-                className="kateb-letter-body text-sm text-slate-800 leading-loose font-sans min-h-[260px]"
-                dir="rtl"
-                dangerouslySetInnerHTML={{ __html: bodyWithoutSignaturesHtml }}
-              />
-              {watermarkText && (
-                <span className="text-slate-400 text-xs mt-4 block border-t border-slate-200 pt-3">
-                  {watermarkText.replace(/^\n+/, '')}
-                </span>
-              )}
-              <SignatureCanvasOverlay
-                paperRef={paperRef}
-                signatures={currentSignatures}
-                selectedId={selectedSigId}
-                onSelect={setSelectedSigId}
-                onChange={handleSaveSignatures}
-                onRequestAdd={() => {
-                  if (!isPro) {
-                    openUpgradeModal('pro-signature');
-                    return;
-                  }
-                  setShowSignatureModal(true);
-                }}
-              />
-            </>
-          )}
+      {/* Paper — True A4 WYSIWYG (794×1123px) matching PDF output 1:1, with page count & zoom controls */}
+      {isEditing ? (
+        <div className="paper relative rounded-2xl w-full p-4 sm:p-8">
+          <LetterEditor
+            value={editContent}
+            onChange={setEditContent}
+            // Tapping «ویرایش» jumps straight to a full-page editor: on a phone
+            // an editor squeezed into a scrolling page leaves no room to type,
+            // and the wrapped toolbar only fits full width.
+            startFullscreen
+            fullscreenTitle={title || 'ویرایش مکتوب'}
+            onConfirm={() => {
+              confirmEdit(editContent);
+            }}
+            onCancel={() => {
+              setIsEditing(false);
+              setEditContent(generatedContent);
+            }}
+          />
         </div>
-      </motion.div>
+      ) : (
+        <motion.div
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+          className="space-y-2.5 min-w-0"
+        >
+          {/* Word-like A4 Page Navigation & Zoom Bar */}
+          <div className="glass rounded-2xl px-3 py-2.5 shadow-glass border border-white/80 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              {/* Prev / Page Indicator / Next */}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safePageIdx <= 0}
+                  onClick={() => {
+                    setSelectedSigId(null);
+                    setActivePageIdx((p) => Math.max(0, p - 1));
+                  }}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                  aria-label="صفحه قبلی"
+                  title="صفحه قبلی"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+
+                <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 text-indigo-700 px-2.5 py-1 text-xs font-bold whitespace-nowrap">
+                  صفحه {(safePageIdx + 1).toLocaleString('fa-IR')} از {pageCount.toLocaleString('fa-IR')}
+                </span>
+
+                <button
+                  type="button"
+                  disabled={safePageIdx >= pageCount - 1}
+                  onClick={() => {
+                    setSelectedSigId(null);
+                    setActivePageIdx((p) => Math.min(pageCount - 1, p + 1));
+                  }}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                  aria-label="صفحه بعدی"
+                  title="صفحه بعدی"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Zoom toolbar */}
+              <div className="flex items-center gap-1" dir="ltr">
+                <button
+                  type="button"
+                  onClick={handleZoomOut}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
+                  aria-label="کوچک‌نمایی"
+                  title="کوچک‌نمایی"
+                >
+                  <ZoomOut className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleFitZoom}
+                  className="flex h-8 items-center gap-1 rounded-lg bg-slate-100 px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-200 transition-colors"
+                  title={zoomMode === 'fit' ? 'بزرگ‌نمایی به ۱۰۰٪' : 'تناسب با عرض صفحه'}
+                >
+                  <Maximize2 className="h-3 w-3 text-slate-500" />
+                  <span>{Math.round(effectiveScale * 100)}%</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleZoomIn}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
+                  aria-label="بزرگ‌نمایی"
+                  title="بزرگ‌نمایی"
+                >
+                  <ZoomIn className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Direct page switcher pills when document has multiple pages */}
+            {pageCount > 1 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-slate-100 no-scrollbar">
+                {pages.map((_, idx) => {
+                  const isActive = idx === safePageIdx;
+                  const pageHasSig = currentSignatures.some((s) => getSignaturePage(s) === idx);
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setSelectedSigId(null);
+                        setActivePageIdx(idx);
+                      }}
+                      className={`shrink-0 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-all ${
+                        isActive
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      <span>صفحه {(idx + 1).toLocaleString('fa-IR')}</span>
+                      {pageHasSig && (
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${isActive ? 'bg-emerald-300' : 'bg-emerald-500'}`}
+                          title="دارای امضا"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Contained Discrete Single-Page A4 Viewport (exact 794×1123px matching PDF 1:1) */}
+          <div
+            ref={a4ViewportRef}
+            className="w-full overflow-x-auto overflow-y-hidden rounded-2xl bg-slate-200/80 border border-slate-300/60 p-2 sm:p-4"
+          >
+            <div
+              dir="ltr"
+              className="relative mx-auto"
+              style={{
+                width: `${Math.round(A4_PAGE_WIDTH * effectiveScale)}px`,
+                height: `${Math.round(A4_PAGE_HEIGHT * effectiveScale)}px`,
+              }}
+            >
+              <div
+                ref={paperRef}
+                dir="rtl"
+                onClick={() => setSelectedSigId(null)}
+                style={{
+                  width: `${A4_PAGE_WIDTH}px`,
+                  height: `${A4_PAGE_HEIGHT}px`,
+                  padding: `${getPageBodyPaddingTop(currentLetterhead, safePageIdx)}px ${A4_PADDING_X}px ${getPageBodyPaddingBottom(currentLetterhead, safePageIdx)}px ${A4_PADDING_X}px`,
+                  fontSize: `${A4_FONT_SIZE}px`,
+                  lineHeight: A4_LINE_HEIGHT,
+                  boxSizing: 'border-box',
+                  transform: `scale(${effectiveScale})`,
+                  transformOrigin: 'top left',
+                }}
+                className="relative rounded-md bg-white shadow-xl border border-slate-200/90 overflow-hidden"
+              >
+                {/* Custom Pro Letterhead Header */}
+                {currentLetterhead && hasLetterheadOnPage(currentLetterhead, safePageIdx) && (
+                  <div
+                    className="pointer-events-none"
+                    dangerouslySetInnerHTML={{ __html: renderLetterheadHeaderHtml(currentLetterhead) }}
+                  />
+                )}
+
+                <div
+                  className="kateb-letter-body text-slate-800 font-sans"
+                  style={{ fontSize: `${A4_FONT_SIZE}px`, lineHeight: A4_LINE_HEIGHT }}
+                  dir="rtl"
+                  dangerouslySetInnerHTML={{ __html: pages[safePageIdx] ?? '' }}
+                />
+
+                {watermarkText && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      right: `${A4_PADDING_X}px`,
+                      left: `${A4_PADDING_X}px`,
+                      bottom:
+                        currentLetterhead &&
+                        hasLetterheadOnPage(currentLetterhead, safePageIdx) &&
+                        currentLetterhead.footerText.trim()
+                          ? '76px'
+                          : '44px',
+                    }}
+                    className="pointer-events-none border-t border-slate-200 pt-2 text-right text-xs text-slate-400"
+                  >
+                    {watermarkText.replace(/^\n+/, '')}
+                  </div>
+                )}
+
+                {/* Custom Pro Letterhead Footer */}
+                {currentLetterhead && hasLetterheadOnPage(currentLetterhead, safePageIdx) && (
+                  <div
+                    className="pointer-events-none"
+                    dangerouslySetInnerHTML={{ __html: renderLetterheadFooterHtml(currentLetterhead) }}
+                  />
+                )}
+
+                {/* Crisp A4 Page Number Footer (matches PDF 1:1) */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    bottom: '20px',
+                  }}
+                  className="pointer-events-none text-center text-xs font-medium text-slate-400"
+                >
+                  صفحه {(safePageIdx + 1).toLocaleString('fa-IR')} از {pageCount.toLocaleString('fa-IR')}
+                </div>
+
+                <SignatureCanvasOverlay
+                  paperRef={paperRef}
+                  signatures={activePageSignatures}
+                  selectedId={selectedSigId}
+                  onSelect={setSelectedSigId}
+                  onChange={handleChangeActivePageSignatures}
+                  onRequestAdd={() => {
+                    if (!isPro) {
+                      openUpgradeModal('pro-signature');
+                      return;
+                    }
+                    setShowSignatureModal(true);
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Page Turn Controls for multi-page letters */}
+          {pageCount > 1 && (
+            <div className="flex items-center justify-between gap-2 glass rounded-2xl px-3 py-2 shadow-glass border border-white/80">
+              <button
+                type="button"
+                disabled={safePageIdx <= 0}
+                onClick={() => {
+                  setSelectedSigId(null);
+                  setActivePageIdx((p) => Math.max(0, p - 1));
+                }}
+                className="flex items-center gap-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+              >
+                <ChevronRight className="h-4 w-4" />
+                صفحه قبلی
+              </button>
+              <span className="text-xs font-bold text-slate-500">
+                صفحه {(safePageIdx + 1).toLocaleString('fa-IR')} از {pageCount.toLocaleString('fa-IR')}
+              </span>
+              <button
+                type="button"
+                disabled={safePageIdx >= pageCount - 1}
+                onClick={() => {
+                  setSelectedSigId(null);
+                  setActivePageIdx((p) => Math.min(pageCount - 1, p + 1));
+                }}
+                className="flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+              >
+                صفحه بعدی
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </motion.div>
+      )}
 
       {/* Letter rating card */}
       <motion.div
@@ -1187,6 +1564,21 @@ export function Preview() {
         existingCount={currentSignatures.length}
         onClose={() => setShowSignatureModal(false)}
         onAddSignature={handleAddSignature}
+      />
+      <LetterheadModal
+        open={showLetterheadModal}
+        current={currentLetterhead}
+        defaultOrgName={defaultProfile?.organization || defaultProfile?.fullName || ''}
+        defaultSubtitle={defaultProfile?.jobTitle || ''}
+        defaultFooter={[
+          defaultProfile?.extraFields?.['آدرس'] || defaultProfile?.extraFields?.address,
+          (defaultProfile?.extraFields?.['شماره تماس'] || defaultProfile?.extraFields?.phone)
+            ? `تلفن: ${defaultProfile?.extraFields?.['شماره تماس'] || defaultProfile?.extraFields?.phone}`
+            : '',
+        ].filter(Boolean).join(' · ')}
+        onClose={() => setShowLetterheadModal(false)}
+        onApply={(cfg) => handleSaveLetterhead(cfg)}
+        onRemove={() => handleSaveLetterhead(null)}
       />
     </div>
   );

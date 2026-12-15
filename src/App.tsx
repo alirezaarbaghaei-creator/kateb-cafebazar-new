@@ -85,8 +85,11 @@ function AppShell() {
     };
   }, []);
 
+  const sessionToken = session?.access_token ?? null;
+  const userId = user?.id ?? null;
+
   useEffect(() => {
-    if (!session) return;
+    if (!sessionToken) return;
     const syncAll = () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         ensureDefaultProfile(user);
@@ -100,7 +103,32 @@ function AppShell() {
     syncAll();
     window.addEventListener('online', syncAll);
     return () => window.removeEventListener('online', syncAll);
-  }, [session, user, loadDrafts, loadProfiles, ensureDefaultProfile, loadLetters, loadTemplates]);
+    // Keyed on sessionToken & userId so updating user name/plan doesn't re-fetch everything
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionToken, userId]);
+
+  // Prefetch lightweight core tab chunks on browser idle so tab navigation is instant
+  useEffect(() => {
+    if (!sessionToken) return;
+    const prefetch = () => {
+      void import('@/pages/Templates');
+      void import('@/pages/Archive');
+      void import('@/pages/ProfilePage');
+      void import('@/pages/Drafts');
+      void import('@/pages/AccountPage');
+      void import('@/pages/Discovery');
+    };
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(prefetch, { timeout: 2000 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(prefetch, 1200);
+    return () => window.clearTimeout(timer);
+  }, [sessionToken]);
 
   // Handle deep links from Capacitor (Android)
   useDeepLinks((url) => {
@@ -209,7 +237,7 @@ function AppShell() {
   };
 
   return (
-    <div className="min-h-screen bg-surface">
+    <div className="min-h-screen bg-surface overflow-x-clip">
       <OfflineBanner />
       {/* Ambient background blobs */}
       <div className="fixed inset-0 overflow-hidden pointer-events-none">
@@ -221,15 +249,14 @@ function AppShell() {
       <Sidebar />
       <MobileHeader />
 
-      <main className="relative lg:mr-64">
-        <div className="mx-auto max-w-3xl px-4 sm:px-6 py-6 pb-28 lg:pb-10">
-          <AnimatePresence mode="wait">
+      <main className="relative lg:mr-64 min-w-0">
+        <div className="mx-auto max-w-3xl px-3.5 sm:px-6 py-5 sm:py-6 pb-28 lg:pb-10 min-w-0">
+          <AnimatePresence mode="sync">
             <motion.div
               key={currentPage}
-              initial={{ opacity: 0, y: 12 }}
+              initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+              transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
             >
               <Suspense fallback={<KatebLoader title="کاتب" subtitle="در حال بارگذاری صفحه..." />}>
                 {pages[currentPage] ?? <Dashboard />}
