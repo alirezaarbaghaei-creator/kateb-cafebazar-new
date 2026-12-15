@@ -6,6 +6,8 @@ import { parseSignaturesFromHtml, type LetterSignature } from '@/components/Sign
 import {
   paginateLetterHtml,
   stripSignatureBlockHtml,
+  stripPageOptionsHtml,
+  parseShowPageNumbers,
   hasLetterheadOnPage,
   getPageBodyPaddingTop,
   getPageBodyPaddingBottom,
@@ -472,6 +474,7 @@ async function exportRichHtmlToPdfBlob(options: PdfExportOptions): Promise<Blob 
   const normalized = normalizeRichHtml(options.content);
   const allSignatures = parseSignaturesFromHtml(normalized);
   const letterhead = parseLetterheadFromHtml(normalized);
+  const showPageNumbers = parseShowPageNumbers(normalized);
   if (letterhead) {
     const lhFont = getLetterheadFontFamily(letterhead);
     if (lhFont && lhFont !== fontFamily) {
@@ -479,7 +482,9 @@ async function exportRichHtmlToPdfBlob(options: PdfExportOptions): Promise<Blob 
       await ensureFontsLoaded(lhFont);
     }
   }
-  const bodyHtml = sanitizeLetterHtml(stripLetterheadBlockHtml(stripSignatureBlockHtml(normalized)));
+  const bodyHtml = sanitizeLetterHtml(
+    stripPageOptionsHtml(stripLetterheadBlockHtml(stripSignatureBlockHtml(normalized))),
+  );
   const pages = paginateLetterHtml(bodyHtml, fontFamily, letterhead);
   const totalPages = Math.max(1, pages.length);
 
@@ -529,7 +534,9 @@ async function exportRichHtmlToPdfBlob(options: PdfExportOptions): Promise<Blob 
         ? `<div style="position:absolute;right:${A4_PADDING_X}px;left:${A4_PADDING_X}px;bottom:${showLh && letterhead?.footerText?.trim() ? 76 : 44}px;border-top:1px solid #e2e8f0;padding-top:8px;color:#94a3b8;font-size:12px;text-align:right;">${escapeHtmlText(watermarkLabel)}</div>`
         : '';
 
-      const pageNumberHtml = `<div style="position:absolute;left:0;right:0;bottom:20px;text-align:center;color:#94a3b8;font-size:12px;font-weight:500;">صفحه ${(p + 1).toLocaleString('fa-IR')} از ${totalPages.toLocaleString('fa-IR')}</div>`;
+      const pageNumberHtml = showPageNumbers
+        ? `<div style="position:absolute;left:0;right:0;bottom:20px;text-align:center;color:#94a3b8;font-size:12px;font-weight:500;">صفحه ${(p + 1).toLocaleString('fa-IR')} از ${totalPages.toLocaleString('fa-IR')}</div>`
+        : '';
 
       pageEl.innerHTML = `
         ${lhHeaderHtml}

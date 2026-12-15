@@ -49,6 +49,33 @@ export function getPageContentHeight(lh: LetterheadConfig | null | undefined, pa
   return A4_PAGE_HEIGHT - getPageBodyPaddingTop(lh, pageIndex) - getPageBodyPaddingBottom(lh, pageIndex);
 }
 
+/** Removes any embedded `.kateb-page-options` marker from letter HTML. */
+export function stripPageOptionsHtml(html: string): string {
+  if (!html || !/kateb-page-options/i.test(html)) return html;
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html');
+    const root = doc.body.firstElementChild;
+    if (!root) return html;
+    root.querySelectorAll('.kateb-page-options').forEach((el) => el.remove());
+    return root.innerHTML.trim();
+  } catch {
+    return html.replace(/<div[^>]*class="kateb-page-options"[^>]*>[\s\S]*?<\/div>/gi, '').trim();
+  }
+}
+
+/** Reads whether page numbers should be shown (true by default). */
+export function parseShowPageNumbers(html: string): boolean {
+  if (!html || !/kateb-page-options/i.test(html)) return true;
+  return !/hide-page-numbers/i.test(html);
+}
+
+/** Emits a DOMPurify-safe hidden marker when page numbers are disabled. */
+export function renderPageOptionsMarkerHtml(showPageNumbers: boolean): string {
+  if (showPageNumbers) return '';
+  return '<div class="kateb-page-options" title="hide-page-numbers" style="display:none;"></div>';
+}
+
 /** Removes any embedded `.kateb-signature-block` from letter HTML so pagination only measures text/tables. */
 export function stripSignatureBlockHtml(html: string): string {
   if (!html || !/kateb-signature-block/i.test(html)) return html;
@@ -286,7 +313,7 @@ export function paginateLetterHtml(
   fontFamily = 'Vazirmatn',
   letterhead?: LetterheadConfig | null,
 ): string[] {
-  const cleanHtml = stripLetterheadBlockHtml(stripSignatureBlockHtml(rawHtml));
+  const cleanHtml = stripPageOptionsHtml(stripLetterheadBlockHtml(stripSignatureBlockHtml(rawHtml)));
   if (!cleanHtml || typeof document === 'undefined') {
     return [cleanHtml || ''];
   }

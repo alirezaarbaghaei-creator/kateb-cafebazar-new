@@ -591,3 +591,43 @@ export async function adminSubsListApi(): Promise<any[]> {
 export async function adminTransactionsListApi(): Promise<any[]> {
   return apiCall('admin_transactions_list').then((d) => d.data ?? []);
 }
+
+// ─── App Notification Bar System ──────────────────────────────
+export interface PolledNotification {
+  id: number;
+  title: string;
+  body: string;
+  category: string;
+  created_at: string;
+}
+
+export interface AdminNotificationBatch {
+  id: number;
+  title: string;
+  body: string;
+  category: string;
+  target: string;
+  recipient_count: number;
+  created_at: string;
+}
+
+export async function pollNotifications(lastId: number): Promise<PolledNotification[]> {
+  const d = await apiCall('notifications_poll', { last_id: lastId });
+  return Array.isArray(d?.data) ? d.data : [];
+}
+
+export async function adminSendNotification(payload: {
+  title: string;
+  body: string;
+  category?: string;
+  target: 'all' | 'free' | 'basic' | 'pro' | 'expiring_soon' | 'expired' | 'selected';
+  user_ids?: string[];
+}): Promise<{ success: boolean; sent_count: number }> {
+  const d = await apiCall('admin_notifications_send', payload);
+  return { success: !!d?.success, sent_count: Number(d?.sent_count ?? 0) };
+}
+
+export async function adminNotificationsList(): Promise<AdminNotificationBatch[]> {
+  const d = await apiCall('admin_notifications_list');
+  return Array.isArray(d?.data) ? d.data : [];
+}

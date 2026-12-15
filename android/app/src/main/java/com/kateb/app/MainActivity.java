@@ -5,6 +5,7 @@ import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
 import com.kateb.app.plugins.CafeBazaarBillingPlugin;
 import com.kateb.app.plugins.DownloadsPlugin;
+import com.kateb.app.plugins.KatebNotificationPlugin;
 import com.kateb.app.plugins.OtpAutofillPlugin;
 import com.kateb.app.plugins.VoiceInputPlugin;
 
@@ -53,6 +54,7 @@ public class MainActivity extends BridgeActivity {
         // to the share sheet, and OTP autofill silently never fills anything in.
         registerPlugin(CafeBazaarBillingPlugin.class);
         registerPlugin(DownloadsPlugin.class);
+        registerPlugin(KatebNotificationPlugin.class);
         registerPlugin(OtpAutofillPlugin.class);
         registerPlugin(VoiceInputPlugin.class);
         super.onCreate(savedInstanceState);

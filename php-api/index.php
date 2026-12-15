@@ -1569,6 +1569,19 @@ try {
                 ->execute([$planId, $newExpiry, now_iso(), $uid]);
 
             $pdo->commit();
+            // Auto-notify user of activated subscription
+            try {
+                $planLabel = $planId === 'pro' ? 'حرفه‌ای' : ($planId === 'basic' ? 'پایه' : 'آزمایشی');
+                ensure_notifications_tables($pdo);
+                enqueue_user_notification(
+                    $pdo,
+                    $uid,
+                    'اشتراک کاتب شما فعال شد',
+                    "طرح {$planLabel} شما با موفقیت برای {$durationMonths} ماه فعال شد. از امکانات ویژه کاتب لذت ببرید!",
+                    'subscription',
+                    "activated_{$uid}_{$newExpiry}"
+                );
+            } catch (Exception $ignored) {}
         } catch (Exception $e) {
             $pdo->rollBack();
             error_log('Bazaar purchase verification DB error: ' . $e->getMessage());
@@ -1582,6 +1595,80 @@ try {
             'expires_at' => $newExpiry,
             'already_processed' => false,
         ]);
+    }
+
+    // ═══ IN-APP NATIVE NOTIFICATIONS (POLL + AUTO SUBSCRIPTION ALERTS) ═══════
+    if ($act === 'notifications_poll') {
+        $pdo = db();
+        ensure_notifications_tables($pdo);
+        $lastId = max(0, (int)($b['last_id'] ?? 0));
+
+        // Auto-generate expiry reminder / expired notification once per cycle
+        try {
+            $uStmt = $pdo->prepare("SELECT plan_type, plan_expires_at FROM kateb_users WHERE id = ?");
+            $uStmt->execute([$uid]);
+            $uRow = $uStmt->fetch();
+            if ($uRow && in_array($uRow['plan_type'] ?? '', ['basic', 'pro'], true) && !empty($uRow['plan_expires_at'])) {
+                $expTs = strtotime($uRow['plan_expires_at']);
+                if ($expTs && $expTs > 0) {
+                    $nowTs = time();
+                    $planLabel = $uRow['plan_type'] === 'pro' ? 'حرفه‌ای' : 'پایه';
+                    $expKey = date('Y-m-d', $expTs);
+                    if ($expTs > $nowTs) {
+                        $daysLeft = (int)ceil(($expTs - $nowTs) / 86400);
+                        if ($daysLeft <= 3) {
+                            enqueue_user_notification(
+                                $pdo,
+                                $uid,
+                                'یادآوری انقضای اشتراک کاتب',
+                                "تنها {$daysLeft} روز تا پایان اشتراک {$planLabel} شما باقی مانده است. برای جلوگیری از قطع امکانات ویژه، اشتراک خود را تمدید کنید.",
+                                'expiry',
+                                "expiring_{$uid}_{$expKey}"
+                            );
+                        }
+                    } elseif (($nowTs - $expTs) <= 7 * 86400) {
+                        enqueue_user_notification(
+                            $pdo,
+                            $uid,
+                            'اشتراک کاتب شما منقضی شد',
+                            "مدت اعتبار اشتراک {$planLabel} شما به پایان رسیده است. برای ادامه استفاده از سربرگ، امضا و خروجی Word، طرح خود را تمدید کنید.",
+                            'expiry',
+                            "expired_{$uid}_{$expKey}"
+                        );
+                    }
+                }
+            }
+        } catch (Exception $ignored) {}
+
+        // On very first poll (lastId === 0), only deliver notifications from the last 7 days
+        if ($lastId === 0) {
+            $since = date('Y-m-d H:i:s', time() - 7 * 86400);
+            $stmt = $pdo->prepare(
+                "SELECT id, title, body, category, created_at FROM kateb_notifications
+                 WHERE (user_id IS NULL OR user_id = ?) AND created_at >= ?
+                 ORDER BY id ASC LIMIT 5"
+            );
+            $stmt->execute([$uid, $since]);
+        } else {
+            $stmt = $pdo->prepare(
+                "SELECT id, title, body, category, created_at FROM kateb_notifications
+                 WHERE id > ? AND (user_id IS NULL OR user_id = ?)
+                 ORDER BY id ASC LIMIT 10"
+            );
+            $stmt->execute([$lastId, $uid]);
+        }
+        $rows = $stmt->fetchAll();
+        $out = [];
+        foreach ($rows as $r) {
+            $out[] = [
+                'id' => (int)$r['id'],
+                'title' => (string)$r['title'],
+                'body' => (string)$r['body'],
+                'category' => (string)($r['category'] ?? 'general'),
+                'created_at' => $r['created_at'],
+            ];
+        }
+        json_out(['data' => $out]);
     }
 
     // ═══ ADMIN ENDPOINTS ═══════════════════════════════════════
@@ -2181,8 +2268,121 @@ try {
         json_out(['data' => $enriched]);
     }
 
+    if ($act === 'admin_notifications_send') {
+        $pdo = db();
+        ensure_notifications_tables($pdo);
+
+        $title = trim((string)($b['title'] ?? ''));
+        $body = trim((string)($b['body'] ?? ''));
+        $category = trim((string)($b['category'] ?? 'general')) ?: 'general';
+        $target = trim((string)($b['target'] ?? 'all'));
+        $selectedIds = is_array($b['user_ids'] ?? null) ? $b['user_ids'] : [];
+
+        if ($title === '' || $body === '') {
+            json_error('عنوان و متن اعلان الزامی است.', 400);
+        }
+
+        $now = time();
+        $sentCount = 0;
+
+        if ($target === 'all') {
+            $cnt = (int)$pdo->query("SELECT COUNT(*) FROM kateb_users")->fetchColumn();
+            $pdo->prepare("INSERT INTO kateb_notifications (user_id, title, body, category, created_at) VALUES (NULL, ?, ?, ?, ?)")
+                ->execute([$title, $body, $category, now_iso()]);
+            $sentCount = $cnt;
+        } else {
+            $targetUserIds = [];
+            if ($target === 'selected') {
+                foreach ($selectedIds as $sid) {
+                    $s = trim((string)$sid);
+                    if ($s !== '') $targetUserIds[] = $s;
+                }
+                $targetUserIds = array_values(array_unique($targetUserIds));
+            } else {
+                $rows = $pdo->query("SELECT id, plan_type, plan_expires_at FROM kateb_users")->fetchAll();
+                foreach ($rows as $r) {
+                    $plan = $r['plan_type'] ?: 'free';
+                    $expTs = !empty($r['plan_expires_at']) ? strtotime($r['plan_expires_at']) : null;
+                    $isExpired = ($plan !== 'free' && $expTs !== null && $expTs < $now);
+                    $isExpiringSoon = ($plan !== 'free' && $expTs !== null && $expTs >= $now && ($expTs - $now) <= 7 * 86400);
+
+                    if ($target === 'free' && $plan === 'free') {
+                        $targetUserIds[] = $r['id'];
+                    } elseif ($target === 'basic' && $plan === 'basic' && !$isExpired) {
+                        $targetUserIds[] = $r['id'];
+                    } elseif ($target === 'pro' && $plan === 'pro' && !$isExpired) {
+                        $targetUserIds[] = $r['id'];
+                    } elseif ($target === 'expiring_soon' && $isExpiringSoon) {
+                        $targetUserIds[] = $r['id'];
+                    } elseif ($target === 'expired' && $isExpired) {
+                        $targetUserIds[] = $r['id'];
+                    }
+                }
+            }
+
+            if (count($targetUserIds) === 0) {
+                json_error('هیچ کاربری در گروه انتخاب‌شده یافت نشد.', 400);
+            }
+
+            $ins = $pdo->prepare("INSERT INTO kateb_notifications (user_id, title, body, category, created_at) VALUES (?, ?, ?, ?, ?)");
+            $ts = now_iso();
+            foreach ($targetUserIds as $tid) {
+                $ins->execute([$tid, $title, $body, $category, $ts]);
+            }
+            $sentCount = count($targetUserIds);
+        }
+
+        $pdo->prepare("INSERT INTO kateb_notification_batches (title, body, category, target, recipient_count, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+            ->execute([$title, $body, $category, $target, $sentCount, now_iso()]);
+
+        json_out(['success' => true, 'sent_count' => $sentCount]);
+    }
+
+    if ($act === 'admin_notifications_list') {
+        $pdo = db();
+        ensure_notifications_tables($pdo);
+        $rows = $pdo->query("SELECT id, title, body, category, target, recipient_count, created_at FROM kateb_notification_batches ORDER BY id DESC LIMIT 40")->fetchAll();
+        json_out(['data' => $rows]);
+    }
+
     json_error('Unknown action', 404);
 
 } catch (Throwable $e) {
     json_error($e->getMessage() ?: 'Internal error', 500);
+}
+
+function ensure_notifications_tables(PDO $pdo): void {
+    static $ready = false;
+    if ($ready) return;
+    $pdo->exec("CREATE TABLE IF NOT EXISTS kateb_notifications (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id VARCHAR(64) NULL,
+        title VARCHAR(200) NOT NULL,
+        body TEXT NOT NULL,
+        category VARCHAR(40) DEFAULT 'general',
+        dedupe_key VARCHAR(120) NULL UNIQUE,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_notif_user_id (user_id, id),
+        INDEX idx_notif_created (created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS kateb_notification_batches (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        title VARCHAR(200) NOT NULL,
+        body TEXT NOT NULL,
+        category VARCHAR(40) DEFAULT 'general',
+        target VARCHAR(40) DEFAULT 'all',
+        recipient_count INT DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $ready = true;
+}
+
+function enqueue_user_notification(PDO $pdo, ?string $userId, string $title, string $body, string $category = 'general', ?string $dedupeKey = null): void {
+    if ($dedupeKey !== null) {
+        $stmt = $pdo->prepare("INSERT IGNORE INTO kateb_notifications (user_id, title, body, category, dedupe_key, created_at) VALUES (?, ?, ?, ?, ?, ?)");
+        $stmt->execute([$userId, $title, $body, $category, $dedupeKey, now_iso()]);
+    } else {
+        $stmt = $pdo->prepare("INSERT INTO kateb_notifications (user_id, title, body, category, created_at) VALUES (?, ?, ?, ?, ?)");
+        $stmt->execute([$userId, $title, $body, $category, now_iso()]);
+    }
 }

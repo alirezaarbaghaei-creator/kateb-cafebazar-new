@@ -32,6 +32,11 @@ import { useArchiveStore } from '@/store/archiveStore';
 import { useTemplateStore } from '@/store/templateStore';
 import { useDeepLinks, parseDeepLink } from '@/hooks/useDeepLinks';
 import { initPushNotifications, cleanupPushNotifications } from '@/services/pushNotifications';
+import {
+  startAppNotificationsPoller,
+  subscribeInAppNotifications,
+  type AppNotificationItem,
+} from '@/services/appNotifications';
 import { IntroTour, INTRO_SEEN_KEY } from '@/components/IntroTour';
 import { getItem as getStoredItem, setItem as setStoredItem } from '@/lib/safeStorage';
 import { installDiagnostics } from '@/services/diagnostics';
@@ -87,6 +92,24 @@ function AppShell() {
 
   const sessionToken = session?.access_token ?? null;
   const userId = user?.id ?? null;
+  const [inAppToast, setInAppToast] = useState<AppNotificationItem | null>(null);
+
+  // Start native/web app-notification poller once signed in
+  useEffect(() => {
+    if (!sessionToken) return;
+    let dismissTimer: number | null = null;
+    const unsub = subscribeInAppNotifications((item) => {
+      setInAppToast(item);
+      if (dismissTimer) window.clearTimeout(dismissTimer);
+      dismissTimer = window.setTimeout(() => setInAppToast(null), 6500);
+    });
+    const stopPoller = startAppNotificationsPoller();
+    return () => {
+      unsub();
+      stopPoller();
+      if (dismissTimer) window.clearTimeout(dismissTimer);
+    };
+  }, [sessionToken]);
 
   useEffect(() => {
     if (!sessionToken) return;
@@ -268,6 +291,35 @@ function AppShell() {
 
       <BottomNav />
       <UpgradeModal />
+
+      {/* In-app notification toast banner */}
+      <AnimatePresence>
+        {inAppToast && (
+          <motion.div
+            initial={{ opacity: 0, y: -24 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -24 }}
+            className="fixed top-4 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-[80] rounded-2xl bg-slate-900/95 text-white p-4 shadow-2xl border border-white/10 backdrop-blur-md"
+            dir="rtl"
+          >
+            <div className="flex items-start gap-3">
+              <img src="/kateb-logo.png" alt="کاتب" className="h-9 w-9 rounded-xl shrink-0" />
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-extrabold text-white">{inAppToast.title}</p>
+                <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">{inAppToast.body}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInAppToast(null)}
+                className="text-slate-400 hover:text-white text-xs font-bold px-1"
+                aria-label="بستن"
+              >
+                ✕
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

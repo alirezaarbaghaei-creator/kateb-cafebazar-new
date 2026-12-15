@@ -36,8 +36,8 @@ import { IntroTour } from '@/components/IntroTour';
 import * as api from '@/lib/api';
 
 /** Fallback shown on web; on Android native builds, Capacitor App.getInfo() overrides these dynamically. */
-const FALLBACK_APP_VERSION = '1.7.7';
-const FALLBACK_BUILD_NUMBER = '15';
+const FALLBACK_APP_VERSION = '1.7.8';
+const FALLBACK_BUILD_NUMBER = '16';
 
 function getDaysRemaining(expiresAt: string | null): number | null {
   if (!expiresAt) return null;

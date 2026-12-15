@@ -24,10 +24,15 @@ import {
   ChevronLeft,
   ChevronRight,
   LayoutTemplate,
+  Hash,
+  Wand2,
 } from 'lucide-react';
 import {
   paginateLetterHtml,
   stripSignatureBlockHtml,
+  stripPageOptionsHtml,
+  parseShowPageNumbers,
+  renderPageOptionsMarkerHtml,
   hasLetterheadOnPage,
   getPageBodyPaddingTop,
   getPageBodyPaddingBottom,
@@ -37,6 +42,8 @@ import {
   A4_FONT_SIZE,
   A4_LINE_HEIGHT,
 } from '@/lib/a4Pagination';
+import { aiReviseLetter } from '@/services/deepseek';
+import { useAuthStore } from '@/store/authStore';
 import {
   parseLetterheadFromHtml,
   stripLetterheadBlockHtml,
@@ -100,6 +107,9 @@ export function Preview() {
   const hasWatermark = usePlanStore((s) => s.hasWatermark());
   const planType = usePlanStore((s) => s.planType);
   const openUpgradeModal = usePlanStore((s) => s.openUpgradeModal);
+  const canUseAiAssistant = usePlanStore((s) => s.canUseAiAssistant);
+  const incrementAiAssistant = usePlanStore((s) => s.incrementAiAssistant);
+  const authUser = useAuthStore((s) => s.user);
   const isPro = planType === 'pro';
 
   const [isEditing, setIsEditing] = useState(startPreviewInEditMode);
@@ -122,6 +132,10 @@ export function Preview() {
   const [popupSubmitted, setPopupSubmitted] = useState(false);
   const [showSignatureModal, setShowSignatureModal] = useState(false);
   const [showLetterheadModal, setShowLetterheadModal] = useState(false);
+  const [showAiReviseModal, setShowAiReviseModal] = useState(false);
+  const [aiRevisePrompt, setAiRevisePrompt] = useState('');
+  const [aiRevising, setAiRevising] = useState(false);
+  const [aiReviseError, setAiReviseError] = useState('');
   const [selectedSigId, setSelectedSigId] = useState<string | null>(null);
   const ratingPopupKey = activeLetterType ? `kateb_rated_${activeLetterType.id}` : '';
 
@@ -193,6 +207,7 @@ export function Preview() {
   // prevents editing text from erasing the user's signature or letterhead).
   const preservedSigRef = useRef<string>('');
   const preservedLetterheadRef = useRef<string>('');
+  const preservedPageOptsRef = useRef<string>('');
 
   const extractSignatureBlock = (html: string): string => {
     const parsed = parseSignaturesFromHtml(html);
@@ -204,6 +219,10 @@ export function Preview() {
     return parsed ? renderLetterheadMarkerHtml(parsed) : '';
   };
 
+  const extractPageOptsMarker = (html: string): string => {
+    return renderPageOptionsMarkerHtml(parseShowPageNumbers(html));
+  };
+
   // Single confirm path for BOTH inline and fullscreen editors: stage the
   // confirmed text and raise the exit guard only when it actually differs
   // from what is persisted. Confirming without changes must NOT prompt.
@@ -211,6 +230,9 @@ export function Preview() {
   // never lost even if the user navigates away without tapping Save.
   const confirmEdit = async (content: string) => {
     let finalContent = content;
+    if (preservedPageOptsRef.current && !/class="kateb-page-options"/i.test(finalContent)) {
+      finalContent = `${preservedPageOptsRef.current}${finalContent}`;
+    }
     if (preservedLetterheadRef.current && !/class="kateb-letterhead-data"/i.test(finalContent)) {
       finalContent = `${preservedLetterheadRef.current}${finalContent}`;
     }
@@ -219,6 +241,7 @@ export function Preview() {
     }
     preservedSigRef.current = '';
     preservedLetterheadRef.current = '';
+    preservedPageOptsRef.current = '';
     setIsEditing(false);
     setGeneratedContent(finalContent);
     setEditContent(finalContent);
@@ -292,6 +315,9 @@ export function Preview() {
   const getFullContentToSave = () => {
     if (!isEditing) return generatedContent;
     let out = editContent;
+    if (preservedPageOptsRef.current && !/class="kateb-page-options"/i.test(out)) {
+      out = `${preservedPageOptsRef.current}${out}`;
+    }
     if (preservedLetterheadRef.current && !/class="kateb-letterhead-data"/i.test(out)) {
       out = `${preservedLetterheadRef.current}${out}`;
     }
@@ -517,32 +543,76 @@ export function Preview() {
   const stripSignatureBlock = stripSignatureBlockHtml;
 
   const currentLetterhead = parseLetterheadFromHtml(displayHtml);
+  const showPageNumbers = parseShowPageNumbers(displayHtml);
   const letterheadKey = currentLetterhead ? JSON.stringify(currentLetterhead) : '';
 
   const rebuildFullHtml = (
     rawBody: string,
     nextSigs: LetterSignature[],
     nextLh: LetterheadConfig | null,
+    nextShowPageNums = showPageNumbers,
   ): string => {
-    const cleanBody = stripLetterheadBlockHtml(stripSignatureBlock(normalizeRichHtml(rawBody)));
+    const cleanBody = stripPageOptionsHtml(stripLetterheadBlockHtml(stripSignatureBlock(normalizeRichHtml(rawBody))));
+    const pageOptsMarker = renderPageOptionsMarkerHtml(nextShowPageNums);
     const lhMarker = renderLetterheadMarkerHtml(nextLh);
     const sigBlock = renderSignaturesHtml(nextSigs);
-    return `${lhMarker}${cleanBody}${sigBlock}`;
+    return `${pageOptsMarker}${lhMarker}${cleanBody}${sigBlock}`;
   };
 
   const handleSaveSignatures = (nextSigs: LetterSignature[]) => {
-    const nextContent = rebuildFullHtml(displayContent, nextSigs, currentLetterhead);
+    const nextContent = rebuildFullHtml(displayContent, nextSigs, currentLetterhead, showPageNumbers);
     setGeneratedContent(nextContent);
     setEditContent(nextContent);
     setHasUnsavedEdits(true);
   };
 
   const handleSaveLetterhead = (nextLh: LetterheadConfig | null) => {
-    const nextContent = rebuildFullHtml(displayContent, currentSignatures, nextLh);
+    const nextContent = rebuildFullHtml(displayContent, currentSignatures, nextLh, showPageNumbers);
     setGeneratedContent(nextContent);
     setEditContent(nextContent);
     setHasUnsavedEdits(true);
     setShowLetterheadModal(false);
+  };
+
+  const handleTogglePageNumbers = () => {
+    const nextContent = rebuildFullHtml(displayContent, currentSignatures, currentLetterhead, !showPageNumbers);
+    setGeneratedContent(nextContent);
+    setEditContent(nextContent);
+    setHasUnsavedEdits(true);
+  };
+
+  const handleRunAiRevise = async () => {
+    const instruction = aiRevisePrompt.trim();
+    if (!instruction) return;
+    if (!isPro) {
+      setShowAiReviseModal(false);
+      openUpgradeModal('pro-ai-edit');
+      return;
+    }
+    if (!canUseAiAssistant()) {
+      setShowAiReviseModal(false);
+      openUpgradeModal('no-ai-credits');
+      return;
+    }
+
+    setAiRevising(true);
+    setAiReviseError('');
+    try {
+      const revisedBody = await aiReviseLetter(bodyWithoutSignaturesHtml, instruction);
+      if (authUser?.id) {
+        await incrementAiAssistant(authUser.id);
+      }
+      const nextContent = rebuildFullHtml(revisedBody, currentSignatures, currentLetterhead, showPageNumbers);
+      setGeneratedContent(nextContent);
+      setEditContent(nextContent);
+      setHasUnsavedEdits(true);
+      setAiRevisePrompt('');
+      setShowAiReviseModal(false);
+    } catch (err) {
+      setAiReviseError(err instanceof Error ? err.message : 'ویرایش هوشمند با خطا مواجه شد.');
+    } finally {
+      setAiRevising(false);
+    }
   };
 
   const handleAddSignature = (sig: LetterSignature) => {
@@ -552,7 +622,9 @@ export function Preview() {
     setShowSignatureModal(false);
   };
 
-  const bodyWithoutSignaturesHtml = stripLetterheadBlockHtml(stripSignatureBlock(displayHtml));
+  const bodyWithoutSignaturesHtml = stripPageOptionsHtml(
+    stripLetterheadBlockHtml(stripSignatureBlock(displayHtml)),
+  );
 
   // Paginate letter HTML into discrete A4 pages matching pdfExport.ts 1:1
   useEffect(() => {
@@ -664,13 +736,39 @@ export function Preview() {
                 onClick={() => {
                   preservedSigRef.current = extractSignatureBlock(generatedContent);
                   preservedLetterheadRef.current = extractLetterheadMarker(generatedContent);
-                  setEditContent(stripLetterheadBlockHtml(stripSignatureBlock(generatedContent)));
+                  preservedPageOptsRef.current = extractPageOptsMarker(generatedContent);
+                  setEditContent(stripPageOptionsHtml(stripLetterheadBlockHtml(stripSignatureBlock(generatedContent))));
                   setIsEditing(true);
                 }}
                 className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 rounded-xl glass text-slate-700 px-2 sm:px-3 py-2 sm:py-2.5 text-[10px] sm:text-xs font-semibold hover:text-slate-900 shadow-glass transition-colors"
               >
                 <Pencil className="h-4 w-4 shrink-0" />
                 <span>ویرایش</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isPro) {
+                    openUpgradeModal('pro-ai-edit');
+                    return;
+                  }
+                  if (!canUseAiAssistant()) {
+                    openUpgradeModal('no-ai-credits');
+                    return;
+                  }
+                  setAiReviseError('');
+                  setShowAiReviseModal(true);
+                }}
+                title={!isPro ? 'ویرایش هوشمند با هوش مصنوعی (ویژه طرح حرفه‌ای)' : 'ویرایش متن با هوش مصنوعی (۱ اعتبار هوش)'}
+                className={`flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 rounded-xl px-2 sm:px-3 py-2 sm:py-2.5 text-[10px] sm:text-xs font-semibold transition-colors shadow-glass ${
+                  !isPro
+                    ? 'glass text-slate-500 border border-slate-200/80 hover:border-amber-300 hover:text-amber-700'
+                    : 'bg-violet-50 text-violet-700 border border-violet-200 hover:bg-violet-100'
+                }`}
+              >
+                {isPro ? <Wand2 className="h-4 w-4 shrink-0" /> : <Lock className="h-4 w-4 shrink-0 text-amber-500" />}
+                <span>ویرایش هوشمند</span>
               </button>
 
               <button
@@ -1146,8 +1244,23 @@ export function Preview() {
                 </button>
               </div>
 
-              {/* Zoom toolbar */}
-              <div className="flex items-center gap-1" dir="ltr">
+              {/* Page number toggle + Zoom toolbar */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleTogglePageNumbers}
+                  title={showPageNumbers ? 'حذف شماره صفحه از پیش‌نمایش و PDF' : 'نمایش شماره صفحه در پیش‌نمایش و PDF'}
+                  className={`flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition-colors border ${
+                    showPageNumbers
+                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                      : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200 line-through'
+                  }`}
+                >
+                  <Hash className="h-3.5 w-3.5" />
+                  <span>شماره صفحه</span>
+                </button>
+
+                <div className="flex items-center gap-1" dir="ltr">
                 <button
                   type="button"
                   onClick={handleZoomOut}
@@ -1175,6 +1288,7 @@ export function Preview() {
                 >
                   <ZoomIn className="h-4 w-4" />
                 </button>
+              </div>
               </div>
             </div>
 
@@ -1283,18 +1397,20 @@ export function Preview() {
                   />
                 )}
 
-                {/* Crisp A4 Page Number Footer (matches PDF 1:1) */}
-                <div
-                  style={{
-                    position: 'absolute',
-                    left: 0,
-                    right: 0,
-                    bottom: '20px',
-                  }}
-                  className="pointer-events-none text-center text-xs font-medium text-slate-400"
-                >
-                  صفحه {(safePageIdx + 1).toLocaleString('fa-IR')} از {pageCount.toLocaleString('fa-IR')}
-                </div>
+                {/* Crisp A4 Page Number Footer (optional, matches PDF 1:1) */}
+                {showPageNumbers && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      bottom: '20px',
+                    }}
+                    className="pointer-events-none text-center text-xs font-medium text-slate-400"
+                  >
+                    صفحه {(safePageIdx + 1).toLocaleString('fa-IR')} از {pageCount.toLocaleString('fa-IR')}
+                  </div>
+                )}
 
                 <SignatureCanvasOverlay
                   paperRef={paperRef}
@@ -1556,6 +1672,117 @@ export function Preview() {
         onApply={(cfg) => handleSaveLetterhead(cfg)}
         onRemove={() => handleSaveLetterhead(null)}
       />
+
+      {/* Pro AI Revise Modal (deducts 1 AI credit per revision) */}
+      <AnimatePresence>
+        {showAiReviseModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !aiRevising && setShowAiReviseModal(false)}
+            className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm p-0 sm:p-4"
+          >
+            <motion.div
+              initial={{ y: 24, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 24, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              dir="rtl"
+              className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl bg-white p-5 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white shadow-md">
+                    <Wand2 className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-extrabold text-slate-900">ویرایش هوشمند مکتوب</h3>
+                    <p className="text-[11px] text-slate-500">تغییر دلخواه را بنویسید تا هوش مصنوعی متن را بازنویسی کند</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={aiRevising}
+                  onClick={() => setShowAiReviseModal(false)}
+                  className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-500 hover:text-slate-800"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              {/* Quick suggestion chips */}
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  'لحن متن را رسمی‌تر و اداری‌تر کن',
+                  'متن را خلاصه‌تر و کوتاه‌تر کن',
+                  'متن را مفصل‌تر و با جزئیات دقیق‌تر بازنویسی کن',
+                  'غلط‌های نگارشی و علائم نگارشی را اصلاح کن',
+                  'بندها و جدول‌ها را منظم‌تر و خواناتر کن',
+                ].map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    disabled={aiRevising}
+                    onClick={() => setAiRevisePrompt(chip)}
+                    className="rounded-xl border border-violet-200 bg-violet-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 transition-colors"
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+
+              <textarea
+                rows={4}
+                value={aiRevisePrompt}
+                onChange={(e) => setAiRevisePrompt(e.target.value)}
+                disabled={aiRevising}
+                placeholder="مثلاً: بند ۲ را حذف کن و یک بند درباره زمان تحویل اضافه کن..."
+                className="w-full rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus-ring resize-none"
+              />
+
+              <div className="rounded-xl bg-amber-50 border border-amber-200/80 px-3.5 py-2 text-[11px] font-medium text-amber-800">
+                هر بار ویرایش هوشمند با هوش مصنوعی، <strong>۱ اعتبار دستیار هوشمند</strong> از سهمیه ماهانه شما کسر می‌کند. سربرگ و امضاهای شما حفظ می‌شوند.
+              </div>
+
+              {aiReviseError && (
+                <p className="text-xs font-medium text-red-600 bg-red-50 border border-red-100 rounded-xl px-3 py-2">
+                  {aiReviseError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={aiRevising}
+                  onClick={() => setShowAiReviseModal(false)}
+                  className="rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-200"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="button"
+                  disabled={aiRevising || !aiRevisePrompt.trim()}
+                  onClick={handleRunAiRevise}
+                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-l from-violet-600 to-indigo-600 text-white px-5 py-2.5 text-xs font-bold shadow-md shadow-indigo-500/25 hover:opacity-95 disabled:opacity-50"
+                >
+                  {aiRevising ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      در حال ویرایش هوشمند...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4" />
+                      اعمال ویرایش (۱ هوش)
+                    </>
+                  )}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

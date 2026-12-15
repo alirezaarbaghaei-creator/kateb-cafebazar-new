@@ -4,8 +4,9 @@ import {
   Users, Settings, BarChart3, MessageSquare, Cpu, Trash2, Plus, Shield,
   CheckCircle2, AlertCircle, Loader2, Search, Edit2, X, Save, Phone, KeyRound,
   CreditCard, FileText, Star, Eye, Database, Crown, Zap, Gift, Receipt, Download,
-  LogOut, Send, Check, Sparkles, RefreshCw, Calendar, ArrowUp, ArrowDown,
+  LogOut, Send, Check, Sparkles, RefreshCw, Calendar, ArrowUp, ArrowDown, Bell,
 } from 'lucide-react';
+import { NotificationsTab } from '@/components/admin/NotificationsTab';
 import * as api from '@/lib/api';
 import { getStoredApiUrl, setApiUrl } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
@@ -16,7 +17,7 @@ import { exportToExcel } from '@/lib/excelExport';
 import { renderTemplatePreviewHtml } from '@/lib/richtext';
 import { categoryLabels } from '@/data/templates';
 
-type Tab = 'stats' | 'users' | 'subs' | 'sms' | 'ai' | 'payments' | 'transactions' | 'templates' | 'database';
+type Tab = 'stats' | 'users' | 'subs' | 'sms' | 'notifications' | 'ai' | 'payments' | 'transactions' | 'templates' | 'database';
 
 export function AdminPage() {
   const [tab, setTab] = useState<Tab>('stats');
@@ -55,6 +56,7 @@ export function AdminPage() {
     { id: 'subs', label: 'اشتراک‌ها', icon: Crown },
     { id: 'transactions', label: 'پرداخت‌ها', icon: Receipt },
     { id: 'sms', label: 'پنل پیامک', icon: MessageSquare },
+    { id: 'notifications', label: 'اعلان‌ها', icon: Bell },
     { id: 'ai', label: 'هوش مصنوعی', icon: Cpu },
     { id: 'payments', label: 'درگاه پرداخت', icon: CreditCard },
     { id: 'templates', label: 'قالب‌ها', icon: FileText },
@@ -113,6 +115,7 @@ export function AdminPage() {
           {tab === 'subs' && <SubsTab users={users} settings={settings} onUsersChanged={loadUsers} onSettingsSaved={loadSettings} />}
           {tab === 'transactions' && <TransactionsTab />}
           {tab === 'sms' && settings && <SmsTab settings={settings} users={users} onSave={loadSettings} />}
+          {tab === 'notifications' && <NotificationsTab users={users} />}
           {tab === 'ai' && settings && <AiTab settings={settings} onSave={loadSettings} />}
           {tab === 'payments' && settings && <PaymentsTab settings={settings} onSave={loadSettings} />}
           {tab === 'templates' && <TemplatesTab />}

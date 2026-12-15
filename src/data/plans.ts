@@ -93,6 +93,7 @@ export const PLANS: PricingPlan[] = [
       { label: 'پروفایل کاربری نامحدود', included: true },
       { label: 'درج امضای دیجیتال (ترسیم روی صفحه یا تصویر)', included: true },
       { label: 'سربرگ سفارشی با ۶ طرح، رنگ دلخواه و لوگو', included: true },
+      { label: 'ویرایش و بازنویسی هوشمند مکتوب با هوش مصنوعی', included: true },
       { label: '۱۰ فونت فارسی اختصاصی و رسمی', included: true },
       { label: 'خروجی فایل Word قابل ویرایش (.docx)', included: true },
       { label: 'خروجی PDF با کیفیت و بدون واترمارک', included: true },

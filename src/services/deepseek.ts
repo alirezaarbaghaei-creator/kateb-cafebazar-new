@@ -585,3 +585,37 @@ Return at most 5 fields. If nothing is worth saving, return {"fields": []}.`;
     return { fields: [] };
   }
 }
+
+/**
+ * Pro-only AI letter revision: applies the user's editing instruction to an
+ * existing letter HTML body while preserving clean Persian HTML formatting
+ * (headings, paragraphs, bold, tables, lists, RTL alignment, Persian digits).
+ */
+export async function aiReviseLetter(
+  currentBodyHtml: string,
+  instruction: string,
+): Promise<string> {
+  const systemPrompt = `شما یک ویراستار و نویسنده ارشد مکاتبات رسمی، اداری و حقوقی فارسی هستید.
+متن فعلی یک مکتوب (در قالب HTML) و دستور ویرایش کاربر به شما داده می‌شود.
+
+قوانین بسیار مهم:
+1. دقیقاً دستور ویرایش کاربر را روی متن اعمال کن و ساختار و اطلاعات اصلی غیرمرتبط با درخواست کاربر را حفظ کن.
+2. خروجی را فقط به صورت HTML تمیز و آماده نمایش در ویرایشگر برگردان (بدون تگ html/head/body و بدون علامت \`\`\`html).
+3. از تگ‌های استاندارد مانند <p>، <h2>، <h3>، <strong>، <ul>، <ol>، <li>، <table>، <thead>، <tbody>، <tr>، <th>، <td> و ترازبندی مناسب (style="text-align: center/left/right") به نحو احسن استفاده کن.
+4. تمام اعداد فارسی را با ارقام فارسی (۰ تا ۹) بنویس.
+5. هیچ توضیح اضافه‌ای قبل یا بعد از متن مکتوب ننویس — فقط خود HTML نهایی مکتوب را برگردان.`;
+
+  const raw = await chatCompletion(
+    [
+      { role: 'system', content: systemPrompt },
+      {
+        role: 'user',
+        content: `متن فعلی مکتوب (HTML):\n${currentBodyHtml}\n\nدستور ویرایش کاربر:\n${instruction.trim()}`,
+      },
+    ],
+    0.45,
+    3000,
+  );
+
+  return normalizeRichHtml(raw);
+}
