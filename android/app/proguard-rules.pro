@@ -1,21 +1,33 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Kateb Android R8 / ProGuard rules
+# Keeps Capacitor plugins, CafeBazaar AIDL billing, DownloadsPlugin, SMS User Consent, and Firebase Messaging intact
+# while shrinking unused DEX classes & resources for faster APK installation.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep all Kateb native classes & Capacitor plugins
+-keep class com.kateb.app.** { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Capacitor bridge, plugins, and @PluginMethod annotated methods
+-keep class com.getcapacitor.** { *; }
+-keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
+-keepclassmembers class * {
+    @com.getcapacitor.PluginMethod <methods>;
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Keep CafeBazaar In-App Billing AIDL Binder interface
+-keep class com.android.vending.billing.** { *; }
+-keep interface com.android.vending.billing.** { *; }
+
+# Keep Google SMS User Consent API & Play Services
+-keep class com.google.android.gms.auth.api.phone.** { *; }
+-dontwarn com.google.android.gms.**
+
+# Keep Firebase Messaging & SplashScreen compat
+-keep class com.google.firebase.** { *; }
+-keep class androidx.core.splashscreen.** { *; }
+-dontwarn com.google.firebase.**
+
+# Keep Cordova compatibility classes if present
+-keep class org.apache.cordova.** { *; }
+-dontwarn org.apache.cordova.**

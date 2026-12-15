@@ -6,7 +6,6 @@ import {
   Search,
   Calendar,
   Archive as ArchiveIcon,
-  Star,
   SlidersHorizontal,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -14,23 +13,13 @@ import { useArchiveStore } from '@/store/archiveStore';
 import { useAppStore } from '@/store/appStore';
 import { useProfileStore } from '@/store/profileStore';
 
-type ScoreFilter = 'all' | 'manual' | 'high' | 'medium' | 'low' | 'unscored';
+type ArchiveFilter = 'all' | 'ai' | 'manual';
 
-const scoreFilters: { id: ScoreFilter; label: string; color: string }[] = [
+const archiveFilters: { id: ArchiveFilter; label: string; color: string }[] = [
   { id: 'all', label: 'همه', color: 'bg-slate-100 text-slate-600' },
+  { id: 'ai', label: 'هوش مصنوعی', color: 'bg-indigo-50 text-indigo-700' },
   { id: 'manual', label: 'نگارش دستی', color: 'bg-emerald-50 text-emerald-700' },
-  { id: 'high', label: 'عالی (۸۰+)', color: 'bg-green-50 text-green-600' },
-  { id: 'medium', label: 'متوسط (۶۰-۷۹)', color: 'bg-amber-50 text-amber-600' },
-  { id: 'low', label: 'ضعیف (<۶۰)', color: 'bg-red-50 text-red-600' },
-  { id: 'unscored', label: 'بدون امتیاز', color: 'bg-slate-50 text-slate-400' },
 ];
-
-function getScoreTier(score: number | undefined): 'high' | 'medium' | 'low' | 'unscored' {
-  if (score == null) return 'unscored';
-  if (score >= 80) return 'high';
-  if (score >= 60) return 'medium';
-  return 'low';
-}
 
 export function Archive() {
   const letters = useArchiveStore((s) => s.letters);
@@ -41,27 +30,19 @@ export function Archive() {
   const profiles = useProfileStore((s) => s.profiles);
   const [query, setQuery] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  const [scoreFilter, setScoreFilter] = useState<ScoreFilter>('all');
+  const [archiveFilter, setArchiveFilter] = useState<ArchiveFilter>('all');
 
   const filtered = letters.filter((l) => {
     const matchesQuery = !query || l.title.includes(query) || l.templateTitle.includes(query);
     if (!matchesQuery) return false;
-    if (scoreFilter === 'all') return true;
-    if (scoreFilter === 'manual') return l.templateId === 'manual';
-    const tier = getScoreTier(l.qualityScore);
-    return tier === scoreFilter;
+    if (archiveFilter === 'all') return true;
+    if (archiveFilter === 'manual') return l.templateId === 'manual';
+    return l.templateId !== 'manual';
   });
 
-  // Sort newest-first by default so recently created manual & AI letters appear on top;
-  // when filtering by quality score tier, sort by score descending then newest first.
-  const sorted = [...filtered].sort((a, b) => {
-    if (scoreFilter === 'high' || scoreFilter === 'medium' || scoreFilter === 'low') {
-      const sa = a.qualityScore ?? -1;
-      const sb = b.qualityScore ?? -1;
-      if (sb !== sa) return sb - sa;
-    }
-    return (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt);
-  });
+  const sorted = [...filtered].sort(
+    (a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt),
+  );
 
   const openLetter = (id: string, content: string) => {
     setEditingLetterId(id);
@@ -89,15 +70,15 @@ export function Archive() {
         />
       </div>
 
-      {/* Score filters */}
+      {/* Type filters */}
       <div className="flex items-center gap-2 flex-wrap">
         <SlidersHorizontal className="h-4 w-4 text-slate-400 shrink-0" />
-        {scoreFilters.map((sf) => (
+        {archiveFilters.map((sf) => (
           <button
             key={sf.id}
-            onClick={() => setScoreFilter(sf.id)}
+            onClick={() => setArchiveFilter(sf.id)}
             className={`text-xs font-medium px-3 py-1.5 rounded-lg transition-all ${
-              scoreFilter === sf.id
+              archiveFilter === sf.id
                 ? 'bg-indigo-600 text-white shadow-sm'
                 : sf.color + ' hover:opacity-80'
             }`}
@@ -126,7 +107,6 @@ export function Archive() {
           <AnimatePresence mode="popLayout">
             {sorted.map((letter, i) => {
               const profile = profiles.find((p) => p.id === letter.profileId);
-              const tier = getScoreTier(letter.qualityScore);
               return (
                 <motion.div
                   key={letter.id}
@@ -162,16 +142,6 @@ export function Archive() {
                         {letter.status === 'final' && (
                           <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-green-50 text-green-600">
                             نهایی
-                          </span>
-                        )}
-                        {letter.qualityScore != null && (
-                          <span className={`flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-md ${
-                            tier === 'high' ? 'bg-green-50 text-green-600'
-                              : tier === 'medium' ? 'bg-amber-50 text-amber-600'
-                              : 'bg-red-50 text-red-600'
-                          }`}>
-                            <Star className={`h-2.5 w-2.5 ${tier === 'high' ? 'fill-green-400' : tier === 'medium' ? 'fill-amber-400' : 'fill-red-400'}`} />
-                            {letter.qualityScore}
                           </span>
                         )}
                         {profile && (

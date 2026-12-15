@@ -950,30 +950,6 @@ export function Preview() {
         </div>
       )}
 
-      {/* Quality badge */}
-      {letter?.qualityScore != null && (
-        <div className="flex items-center gap-3 glass rounded-2xl px-4 py-3 shadow-glass">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-amber-500">
-            <Star className="h-5 w-5 fill-amber-400" />
-          </div>
-          <div className="flex-1">
-            <p className="text-sm font-bold text-slate-900">
-              امتیاز کیفیت: {letter.qualityScore} از ۱۰۰
-            </p>
-            {letter.qualityFeedback && (
-              <p className="text-xs text-slate-500">{letter.qualityFeedback}</p>
-            )}
-          </div>
-          <span className={`text-[10px] font-medium px-2.5 py-1 rounded-md ${
-            letter.qualityScore >= 80 ? 'bg-green-50 text-green-600'
-              : letter.qualityScore >= 60 ? 'bg-amber-50 text-amber-600'
-              : 'bg-red-50 text-red-600'
-          }`}>
-            {letter.qualityScore >= 80 ? 'عالی' : letter.qualityScore >= 60 ? 'متوسط' : 'ضعیف'}
-          </span>
-        </div>
-      )}
-
       {/* Template rating + save card */}
       {activeLetterType && (
         <div className="glass rounded-2xl p-4 shadow-glass">

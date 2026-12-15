@@ -25,7 +25,7 @@ import { useDraftsStore } from '@/store/draftsStore';
 import { useTemplateStore } from '@/store/templateStore';
 import { usePlanStore } from '@/store/planStore';
 import { useAuthStore } from '@/store/authStore';
-import { generateLetter, aiScoreQuality, aiSuggestProfileFields } from '@/services/deepseek';
+import { generateLetter, aiSuggestProfileFields } from '@/services/deepseek';
 import type { Profile } from '@/types';
 import {
   generateQuestion,
@@ -61,8 +61,6 @@ export function ChatFlow() {
   const useProfileForLetter = useAppStore((s) => s.useProfileForLetter);
   const cachedChatPhase = useAppStore((s) => s.chatPhase);
   const setChatPhase = useAppStore((s) => s.setChatPhase);
-  const cachedQualityResult = useAppStore((s) => s.cachedQualityResult);
-  const setCachedQualityResult = useAppStore((s) => s.setCachedQualityResult);
   const cachedProfileSaveFields = useAppStore((s) => s.cachedProfileSaveFields);
   const setCachedProfileSaveFields = useAppStore((s) => s.setCachedProfileSaveFields);
   const cachedChatStep = useAppStore((s) => s.cachedChatStep);
@@ -108,9 +106,6 @@ export function ChatFlow() {
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [phase, setPhase] = useState<'chat' | 'profile-save' | 'scoring' | 'rating' | 'done'>(
     cachedChatPhase === 'chat' && chatMessages.length > 0 ? 'chat' : cachedChatPhase,
-  );
-  const [qualityResult, setQualityResult] = useState<{ score: number; feedback: string } | null>(
-    cachedQualityResult,
   );
   const [profileSaveFields, setProfileSaveFields] = useState<{ key: string; label: string; value: string }[]>(
     cachedProfileSaveFields,
@@ -224,7 +219,6 @@ export function ChatFlow() {
       setError('');
       setShowDatePicker(false);
       setPhase('chat');
-      setQualityResult(null);
       setProfileSaveFields([]);
       setSelectedSaveFields(new Set());
 
@@ -265,7 +259,6 @@ export function ChatFlow() {
   useEffect(() => { setCachedChatStep(step); }, [step, setCachedChatStep]);
   useEffect(() => { setChatPhase(phase); }, [phase, setChatPhase]);
   useEffect(() => { setCachedChatInput(input); }, [input, setCachedChatInput]);
-  useEffect(() => { setCachedQualityResult(qualityResult); }, [qualityResult, setCachedQualityResult]);
   useEffect(() => { setCachedProfileSaveFields(profileSaveFields); }, [profileSaveFields, setCachedProfileSaveFields]);
 
   // Auto-open Jalali calendar for date fields
@@ -524,17 +517,6 @@ export function ChatFlow() {
         setCurrentDraftId(null);
       }
 
-      // Quality scoring
-      setPhase('scoring');
-      const scoreResult = await aiScoreQuality(letterType, content, allValues);
-      if (scoreResult) {
-        setQualityResult(scoreResult);
-        updateLetter(savedLetter.id, {
-          qualityScore: scoreResult.score,
-          qualityFeedback: scoreResult.feedback,
-        });
-      }
-
       // If this letter reused an existing approved template, only count its usage —
       // NEVER submit a duplicate copy to the admin approval queue.
       try {
@@ -594,7 +576,6 @@ export function ChatFlow() {
     setCachedChatStep(0);
     setCachedChatInput('');
     setChatPhase('chat');
-    setCachedQualityResult(null);
     setCachedProfileSaveFields([]);
     setCurrentDraftId(null);
     setPage('discovery');
@@ -682,7 +663,6 @@ export function ChatFlow() {
             {categoryLabels[letterType.category]}
             {phase === 'chat' && currentField
               ? ` · مرحله ${Math.min(step + 1, orderedFields.length)} از ${orderedFields.length}`
-              : phase === 'scoring' ? ' · در حال ارزیابی کیفیت'
               : phase === 'profile-save' ? ' · ذخیره در پروفایل' : ''}
           </p>
         </div>
@@ -796,43 +776,6 @@ export function ChatFlow() {
             <div className="flex items-center gap-2 glass rounded-2xl px-4 py-3 shadow-glass">
               <Loader2 className="h-4 w-4 text-indigo-500 animate-spin" />
               <span className="text-sm text-slate-600">در حال تولید متن نهایی ...</span>
-            </div>
-          </motion.div>
-        )}
-
-        {/* Scoring loading indicator */}
-        {phase === 'scoring' && !qualityResult && (
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="flex justify-end"
-          >
-            <div className="flex items-center gap-2 glass rounded-2xl px-4 py-3 shadow-glass">
-              <Loader2 className="h-4 w-4 text-indigo-500 animate-spin" />
-              <span className="text-sm text-slate-600">در حال ارزیابی کیفیت ...</span>
-            </div>
-          </motion.div>
-        )}
-
-        {/* Quality scoring result */}
-        {phase === 'scoring' && qualityResult && (
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="flex justify-end"
-          >
-            <div className="glass rounded-2xl p-4 shadow-glass max-w-[85%]">
-              <div className="flex items-center gap-3 mb-2">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-amber-500">
-                  <Star className="h-5 w-5 fill-amber-400" />
-                </div>
-                <div>
-                  <p className="text-sm font-bold text-slate-900">
-                    امتیاز کیفیت: {qualityResult.score} از ۱۰۰
-                  </p>
-                  <p className="text-xs text-slate-500">{qualityResult.feedback}</p>
-                </div>
-              </div>
             </div>
           </motion.div>
         )}
