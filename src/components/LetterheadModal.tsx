@@ -65,6 +65,8 @@ export function LetterheadModal({
   onRemove,
 }: LetterheadModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewWrapRef = useRef<HTMLDivElement>(null);
+  const [previewScale, setPreviewScale] = useState(0.45);
 
   const [style, setStyle] = useState<LetterheadStyleId>('classic');
   const [primaryColor, setPrimaryColor] = useState('#1e3a8a');
@@ -95,6 +97,21 @@ export function LetterheadModal({
     setFooterText(src?.footerText || defaultFooter || '');
     setApplyToAllPages(Boolean(src?.applyToAllPages));
   }, [open, current, defaultOrgName, defaultSubtitle, defaultFooter]);
+
+  // Dynamically fit the 794px A4 letterhead preview to the exact modal width on mobile & desktop
+  useEffect(() => {
+    if (!open) return;
+    const el = previewWrapRef.current;
+    if (!el) return;
+    const update = () => {
+      const available = Math.max(220, el.clientWidth - 16);
+      setPreviewScale(Math.min(0.72, Math.max(0.28, available / 794)));
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open]);
 
   const draftConfig: LetterheadConfig = {
     style,
@@ -199,25 +216,30 @@ export function LetterheadModal({
 
             {/* Scrollable Body */}
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {/* Live Scaled Preview of the selected Letterhead */}
+              {/* Live Responsive Preview of the selected Letterhead (fits any mobile width cleanly) */}
               <div>
                 <p className="text-xs font-bold text-slate-600 mb-2 flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
                   پیش‌نمایش زنده سربرگ
                 </p>
-                <div className="rounded-2xl bg-slate-100 border border-slate-200 p-2.5 overflow-hidden">
-                  <div className="relative mx-auto overflow-hidden rounded-lg bg-white shadow-sm border border-slate-200/80" style={{ height: '82px' }}>
+                <div
+                  ref={previewWrapRef}
+                  className="rounded-2xl bg-slate-100 border border-slate-200 p-2 overflow-hidden"
+                >
+                  <div
+                    dir="ltr"
+                    className="relative mx-auto overflow-hidden rounded-lg bg-white shadow-sm border border-slate-200/80"
+                    style={{
+                      width: `${Math.round(794 * previewScale)}px`,
+                      height: `${Math.round(154 * previewScale)}px`,
+                    }}
+                  >
                     <div
-                      dir="ltr"
                       style={{
                         width: '794px',
-                        height: '156px',
-                        transform: 'scale(0.5)',
-                        transformOrigin: 'top center',
-                        position: 'absolute',
-                        left: '50%',
-                        marginLeft: '-397px',
-                        top: 0,
+                        height: '154px',
+                        transform: `scale(${previewScale})`,
+                        transformOrigin: 'top left',
                       }}
                     >
                       <div

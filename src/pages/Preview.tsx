@@ -9,7 +9,6 @@ import {
   FileText,
   Star,
   Copy,
-  Share2,
   Bookmark,
   Loader2,
   CheckCircle2,
@@ -44,6 +43,8 @@ import {
 } from '@/lib/a4Pagination';
 import { aiReviseLetter } from '@/services/deepseek';
 import { useAuthStore } from '@/store/authStore';
+import { useVoiceInput } from '@/hooks/useVoiceInput';
+import { VoiceMicButton, VoiceRecordingBanner } from '@/components/VoiceRecorderBar';
 import {
   parseLetterheadFromHtml,
   stripLetterheadBlockHtml,
@@ -137,6 +138,15 @@ export function Preview() {
   const [aiRevising, setAiRevising] = useState(false);
   const [aiReviseError, setAiReviseError] = useState('');
   const [selectedSigId, setSelectedSigId] = useState<string | null>(null);
+
+  const aiReviseVoice = useVoiceInput({
+    lang: 'fa-IR',
+    onFinish: (spoken) => {
+      const cleaned = spoken.trim();
+      if (!cleaned) return;
+      setAiRevisePrompt((prev) => (prev.trim() ? `${prev.trim()} ${cleaned}` : cleaned));
+    },
+  });
   const ratingPopupKey = activeLetterType ? `kateb_rated_${activeLetterType.id}` : '';
 
   // True once the user confirms an edit while the visible text differs from
@@ -456,30 +466,6 @@ export function Preview() {
     if (!activeLetterType || !ratingPopupKey) return;
     if (storageGet(ratingPopupKey) === '1') return;
     setTimeout(() => setShowRatingPopup(true), 800);
-  };
-
-  const handleShare = async () => {
-    const text = getOutputText();
-    const shareTitle = title || 'مکتوب';
-    try {
-      if (isNativeApp()) {
-        const { Share } = await import(/* @vite-ignore */ '@capacitor/share');
-        await Share.share({
-          title: shareTitle,
-          text,
-          dialogTitle: 'اشتراک‌گذاری مکتوب',
-        });
-      } else if (navigator.share) {
-        await navigator.share({ title: shareTitle, text });
-      } else {
-        await navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-      }
-      maybeShowRatingPopup();
-    } catch {
-      // user cancelled or share failed — silently ignore
-    }
   };
 
   const handleSaveTemplate = async () => {
@@ -831,15 +817,6 @@ export function Preview() {
               >
                 {copied ? <Check className="h-4 w-4 shrink-0 text-green-500" /> : <Copy className="h-4 w-4 shrink-0" />}
                 <span>{copied ? 'کپی شد' : 'کپی'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleShare}
-                className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 rounded-xl bg-slate-900 text-white px-2 sm:px-3.5 py-2 sm:py-2.5 text-[10px] sm:text-xs font-semibold hover:bg-slate-800 transition-colors shadow-md"
-              >
-                <Share2 className="h-4 w-4 shrink-0" />
-                <span>اشتراک</span>
               </button>
             </div>
 
@@ -1673,111 +1650,157 @@ export function Preview() {
         onRemove={() => handleSaveLetterhead(null)}
       />
 
-      {/* Pro AI Revise Modal (deducts 1 AI credit per revision) */}
+      {/* Pro AI Revise Modal (text + Persian voice input, deducts 1 AI credit per revision) */}
       <AnimatePresence>
         {showAiReviseModal && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => !aiRevising && setShowAiReviseModal(false)}
+            onClick={() => {
+              if (aiRevising) return;
+              if (aiReviseVoice.isListening) aiReviseVoice.cancel();
+              setShowAiReviseModal(false);
+            }}
             className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm p-0 sm:p-4"
           >
             <motion.div
               initial={{ y: 24, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: 24, opacity: 0 }}
+              transition={{ duration: 0.22 }}
               onClick={(e) => e.stopPropagation()}
               dir="rtl"
-              className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl bg-white p-5 shadow-2xl space-y-4"
+              className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl overflow-hidden"
             >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white shadow-md">
-                    <Wand2 className="h-5 w-5" />
+              {/* Polished Gradient Header */}
+              <div className="bg-gradient-to-l from-violet-600 via-indigo-600 to-sky-600 px-5 py-4 text-white flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15 backdrop-blur-sm border border-white/20">
+                    <Wand2 className="h-5 w-5 text-white" />
                   </div>
-                  <div>
-                    <h3 className="text-base font-extrabold text-slate-900">ویرایش هوشمند مکتوب</h3>
-                    <p className="text-[11px] text-slate-500">تغییر دلخواه را بنویسید تا هوش مصنوعی متن را بازنویسی کند</p>
+                  <div className="min-w-0">
+                    <h3 className="text-sm sm:text-base font-extrabold leading-tight">ویرایش هوشمند مکتوب</h3>
+                    <p className="text-[11px] text-white/80 mt-0.5 truncate">
+                      تغییر دلخواه را بنویسید یا با صدا بگویید
+                    </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   disabled={aiRevising}
-                  onClick={() => setShowAiReviseModal(false)}
-                  className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-500 hover:text-slate-800"
+                  onClick={() => {
+                    if (aiReviseVoice.isListening) aiReviseVoice.cancel();
+                    setShowAiReviseModal(false);
+                  }}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15 text-white hover:bg-white/25 transition-colors"
+                  aria-label="بستن"
                 >
                   <X className="h-5 w-5" />
                 </button>
               </div>
 
-              {/* Quick suggestion chips */}
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  'لحن متن را رسمی‌تر و اداری‌تر کن',
-                  'متن را خلاصه‌تر و کوتاه‌تر کن',
-                  'متن را مفصل‌تر و با جزئیات دقیق‌تر بازنویسی کن',
-                  'غلط‌های نگارشی و علائم نگارشی را اصلاح کن',
-                  'بندها و جدول‌ها را منظم‌تر و خواناتر کن',
-                ].map((chip) => (
+              {/* Body */}
+              <div className="p-5 space-y-4">
+                {/* Active Voice Recording / Error Banner */}
+                <VoiceRecordingBanner
+                  isListening={aiReviseVoice.isListening}
+                  duration={aiReviseVoice.duration}
+                  transcript={aiReviseVoice.transcript}
+                  error={aiReviseVoice.error}
+                  onStop={() => aiReviseVoice.stop()}
+                  onCancel={() => aiReviseVoice.cancel()}
+                  onDismissError={() => aiReviseVoice.clearError()}
+                />
+
+                {/* Unified Input Card with Voice Mic & Clear */}
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 focus-within:bg-white focus-within:border-indigo-400 focus-within:ring-4 focus-within:ring-indigo-500/10 transition-all overflow-hidden">
+                  <textarea
+                    rows={4}
+                    value={aiRevisePrompt}
+                    onChange={(e) => setAiRevisePrompt(e.target.value)}
+                    disabled={aiRevising}
+                    placeholder="مثلاً: لحن متن را رسمی‌تر کن، یا بند دوم را تغییر بده و مبلغ را به ۲۰ میلیون تومان اصلاح کن..."
+                    className="w-full bg-transparent px-4 pt-3.5 pb-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none resize-none leading-relaxed"
+                  />
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 border-t border-slate-200/70 bg-white/60">
+                    <div className="flex items-center gap-2">
+                      {aiReviseVoice.isSupported && (
+                        <VoiceMicButton
+                          isListening={aiReviseVoice.isListening}
+                          disabled={aiRevising}
+                          size="sm"
+                          onClick={() => {
+                            if (aiReviseVoice.isListening) aiReviseVoice.stop();
+                            else aiReviseVoice.start();
+                          }}
+                        />
+                      )}
+                      <span className="text-[11px] text-slate-500">
+                        {aiReviseVoice.isListening ? 'در حال شنیدن صدای شما...' : 'دستیار صوتی فارسی'}
+                      </span>
+                    </div>
+                    {aiRevisePrompt.trim() && !aiRevising && (
+                      <button
+                        type="button"
+                        onClick={() => setAiRevisePrompt('')}
+                        className="text-[11px] font-semibold text-slate-400 hover:text-red-500 transition-colors px-2 py-1"
+                      >
+                        پاک کردن
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Compact Credit & Preservation Notice */}
+                <div className="flex items-center gap-2 rounded-xl bg-amber-50/90 border border-amber-200/70 px-3.5 py-2.5 text-[11px] text-amber-900">
+                  <Sparkles className="h-4 w-4 text-amber-600 shrink-0" />
+                  <span>
+                    هر ویرایش هوشمند <strong>۱ اعتبار هوش مصنوعی</strong> کسر می‌کند؛ سربرگ، امضاها و تنظیمات صفحه حفظ می‌شوند.
+                  </span>
+                </div>
+
+                {aiReviseError && (
+                  <p className="text-xs font-medium text-red-600 bg-red-50 border border-red-100 rounded-xl px-3.5 py-2.5">
+                    {aiReviseError}
+                  </p>
+                )}
+
+                {/* Footer Actions */}
+                <div className="flex items-center gap-2.5 pt-1">
                   <button
-                    key={chip}
                     type="button"
                     disabled={aiRevising}
-                    onClick={() => setAiRevisePrompt(chip)}
-                    className="rounded-xl border border-violet-200 bg-violet-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 transition-colors"
+                    onClick={() => {
+                      if (aiReviseVoice.isListening) aiReviseVoice.cancel();
+                      setShowAiReviseModal(false);
+                    }}
+                    className="rounded-xl bg-slate-100 px-4 py-3 text-xs font-bold text-slate-600 hover:bg-slate-200 transition-colors"
                   >
-                    {chip}
+                    انصراف
                   </button>
-                ))}
-              </div>
-
-              <textarea
-                rows={4}
-                value={aiRevisePrompt}
-                onChange={(e) => setAiRevisePrompt(e.target.value)}
-                disabled={aiRevising}
-                placeholder="مثلاً: بند ۲ را حذف کن و یک بند درباره زمان تحویل اضافه کن..."
-                className="w-full rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus-ring resize-none"
-              />
-
-              <div className="rounded-xl bg-amber-50 border border-amber-200/80 px-3.5 py-2 text-[11px] font-medium text-amber-800">
-                هر بار ویرایش هوشمند با هوش مصنوعی، <strong>۱ اعتبار دستیار هوشمند</strong> از سهمیه ماهانه شما کسر می‌کند. سربرگ و امضاهای شما حفظ می‌شوند.
-              </div>
-
-              {aiReviseError && (
-                <p className="text-xs font-medium text-red-600 bg-red-50 border border-red-100 rounded-xl px-3 py-2">
-                  {aiReviseError}
-                </p>
-              )}
-
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={aiRevising}
-                  onClick={() => setShowAiReviseModal(false)}
-                  className="rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-200"
-                >
-                  انصراف
-                </button>
-                <button
-                  type="button"
-                  disabled={aiRevising || !aiRevisePrompt.trim()}
-                  onClick={handleRunAiRevise}
-                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-l from-violet-600 to-indigo-600 text-white px-5 py-2.5 text-xs font-bold shadow-md shadow-indigo-500/25 hover:opacity-95 disabled:opacity-50"
-                >
-                  {aiRevising ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      در حال ویرایش هوشمند...
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="h-4 w-4" />
-                      اعمال ویرایش (۱ هوش)
-                    </>
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    disabled={aiRevising || !aiRevisePrompt.trim()}
+                    onClick={() => {
+                      if (aiReviseVoice.isListening) aiReviseVoice.stop();
+                      void handleRunAiRevise();
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-l from-violet-600 to-indigo-600 text-white px-5 py-3 text-xs sm:text-sm font-bold shadow-lg shadow-indigo-500/25 hover:opacity-95 disabled:opacity-50 transition-all"
+                  >
+                    {aiRevising ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        در حال بازنویسی هوشمند...
+                      </>
+                    ) : (
+                      <>
+                        <Wand2 className="h-4 w-4" />
+                        اعمال ویرایش هوشمند (۱ هوش)
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             </motion.div>
           </motion.div>
